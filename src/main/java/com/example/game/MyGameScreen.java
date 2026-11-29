@@ -68,6 +68,8 @@ public class MyGameScreen extends GameScreen {
     public void prepare() {
         super.prepare();
         shownAtNanos = System.nanoTime();
+        Music.setDucked(false);
+        Music.play("menu");
         pressedButton = -1;
         hoveredButton = -1;
     }
@@ -113,7 +115,10 @@ public class MyGameScreen extends GameScreen {
         int action = pressedButton;
         pressedButton = -1;
         switch (action) {
-            case 0 -> Game.screens().display("SHELTER_SCREEN");
+            case 0 -> {
+                if (savedGameAvailable) Game.screens().display("SHELTER_SCREEN");
+                else beginNewGame();      // no save (first start, or the last run ended): begin a fresh game
+            }
             case 1 -> {
                 // a save means there is progress to lose: ask first
                 if (savedGameAvailable) overlay = Overlay.CONFIRM_NEW;

@@ -1403,6 +1403,10 @@ public class Program {
             long animOffsetNanos;        // random offset so cars don't bounce in sync
             boolean hire;                // the recruitment van (drives in the normal traffic flow)
             String label;                // small tag drawn above the van
+            boolean pickup;              // a taxi collecting a discharged patient at the gate
+            int pickupState;             // 0 = driving to the gate, 1 = waiting for the patient, 2 = driving off
+            float stopX;                 // where it halts in front of the gate
+            long waitSince;
         }
         private final List<RoadTrafficCar> roadTraffic = new CopyOnWriteArrayList<>();
         private final Random roadTrafficRandom = new Random();
@@ -1501,6 +1505,8 @@ public class Program {
             boolean arriving = false;    // walking in through the gate
             boolean leaving = false;     // quarantine finished: heading for the gate
             boolean exiting = false;     // walking out through the gate
+            RoadTrafficCar pickupCar;    // the car sent to collect them (not saved)
+            long pickupWaitSince = 0L;   // when they started waiting at the gate for a ride (not saved)
             boolean isFemale;
             String need = "HEALTHY";
             float hp = 100.0f;
@@ -3349,7 +3355,16 @@ public class Program {
                 }
 
                 float nextX = car.x + (car.movingRight ? 1 : -1) * ROAD_TRAFFIC_SPEED * deltaSeconds;
+                if (car.pickup) {
+                    if (car.pickupState == 1) nextX = car.x;                                  // parked at the gate
+                    else if (car.pickupState == 0 && nextX >= car.stopX) nextX = car.stopX;   // never overshoots the stop
+                }
                 if (roadTrafficPositionIsClear(car, nextX)) car.x = nextX;
+                if (car.pickup && car.pickupState == 0 && car.x >= car.stopX - 0.5f) {
+                    car.pickupState = 1;
+                    car.waitSince = nowMillis;
+                }
+                if (car.pickup && car.pickupState == 1 && nowMillis - car.waitSince > 25_000L) car.pickupState = 2;   // nobody came: drive on
 
                 if (car.hire && !hireDelivered && car.x + car.width / 2f >= HIRE_DROP_OFF_X) {
                     deliverHire();
@@ -3382,6 +3397,54 @@ public class Program {
                 if (nextX < other.x + other.width && nextX + movingCar.width > other.x) return false;
             }
             return true;
+        }
+
+        /** A taxi joins the upper lane at the left edge and parks in front of the gate. Null if the road is not free right now. */
+        private RoadTrafficCar spawnPickupCar() {
+            if (supplyTruckActive || garbageTruckActive || roadCarSprites == null) return null;
+            for (RoadTrafficCar r : roadTraffic) if (r.pickup && r.pickupState < 2) return null;     // one taxi at a time
+            BufferedImage sprite = null;
+            int n = Math.max(1, roadCarSprites.length - 1);                                          // the last sprite is the recruitment van
+            for (int tries = 0; sprite == null && tries < 8; tries++) sprite = roadCarSprites[roadTrafficRandom.nextInt(n)];
+            if (sprite == null) return null;
+            int carWidth = Math.max(1, (int) Math.round(ROAD_CAR_HEIGHT * sprite.getWidth() / (double) sprite.getHeight()));
+            for (RoadTrafficCar existing : roadTraffic) {
+                if (existing.laneY == ROAD_LANE_UPPER_Y && existing.movingRight && existing.x < carWidth + ROAD_CAR_SPAWN_GAP) return null;
+            }
+            RoadTrafficCar car = new RoadTrafficCar();
+            car.x = 0;
+            car.width = carWidth;
+            car.laneY = ROAD_LANE_UPPER_Y;
+            car.movingRight = true;
+            car.sprite = sprite;
+            car.pickup = true;
+            car.pickupState = 0;
+            car.stopX = GATE_MOUTH_X + PLAYER_WIDTH / 2f - carWidth / 2f;     // the door lines up with the gate opening
+            car.animOffsetNanos = (long) roadTrafficRandom.nextInt(1000) * 1_000_000L;
+            roadTraffic.add(car);
+            return car;
+        }
+
+        // ---------- GATE (slides open for people going in or out) ----------
+        private float gateOpen = 0f;                 // 0 = shut, 1 = fully open
+        private long lastGateNanos = System.nanoTime();
+        private static final int GATE_LEAF_FROM = 588, GATE_LEAF_TO = 868, GATE_SLIDE = 132;
+        private BufferedImage gateLeafLeft, gateLeafRight;
+
+        private void updateGate() {
+            long now = System.nanoTime();
+            float dt = Math.min(0.1f, Math.max(0f, (now - lastGateNanos) / 1_000_000_000f));
+            lastGateNanos = now;
+            boolean want = false;
+            for (PatientData p : patients) if (p.arriving || p.exiting) { want = true; break; }
+            if (!want) for (RoadTrafficCar c : roadTraffic) if (c.pickup && c.pickupState == 1) { want = true; break; }
+            if (!want) {                                  // someone is waiting at the gate and the wait is over (taxi there, or gave up waiting)
+                long nowMs = System.currentTimeMillis();
+                for (PatientData p : patients) {
+                    if (p.leaving && p.pickupWaitSince > 0L && nowMs - p.pickupWaitSince > 25_000L) { want = true; break; }
+                }
+            }
+            gateOpen = want ? Math.min(1f, gateOpen + dt * 1.8f) : Math.max(0f, gateOpen - dt * 1.8f);
         }
 
         /** The recruitment van joins the upper lane at the left edge as soon as there is a gap in the traffic. */
@@ -3470,6 +3533,7 @@ public class Program {
         private void updateGameLoop() {
             updateTransition();
             updateAmbient();
+            updateMusic();
             if (pauseMenuOpen || endScreenOpen || cardOpen()) return;      // paused / run over / reading a card: the whole shelter is frozen
             unstickOverseer();
             if (talkTarget != null && (!talkableNow(talkTarget)
@@ -3481,6 +3545,7 @@ public class Program {
                 saveGame();
             }
             updateRoadTraffic();
+            updateGate();
             updatePedestrians();
             updateWeather();
             updateTutorial();
@@ -3874,7 +3939,7 @@ public class Program {
         // ---------- GUARDS ----------
         // Trash run: walk to the door of building 3, go in and bag the trash, carry it out to the pile
         private static final float TRASH_DOOR_X = 598f, TRASH_DOOR_Y = 348f;
-        private static final float TRASH_PILE_X = 320f, TRASH_PILE_Y = 440f;
+        private static final float TRASH_PILE_X = 450f, TRASH_PILE_Y = 440f;   // clear of the mop & broom stands (x 322-368)
         private static final long STORAGE_COLLECT_MILLIS = 4500L;
 
         private void updateGuard(GuardData g) {
@@ -4294,12 +4359,24 @@ public class Program {
             }
         }
 
+        /** Centre of a bed in world pixels (measured from the ward artwork, which is 1024x534 stretched onto the 1200x720 world). */
+        private static float[] bedCenter(int room) {
+            double sx = WORLD_WIDTH / 1024.0, sy = WORLD_HEIGHT / 534.0;
+            int band;
+            double ix;
+            if (room < 7) { band = room; ix = 74; }
+            else if (room < 14) { band = room - 7; ix = 950.5; }
+            else if (room < 17) { band = room - 14; ix = 486; }
+            else { band = room - 17; ix = 582; }
+            return new float[]{(float) (ix * sx), (float) ((21.6 + 76.2 * band) * sy)};
+        }
+
         private void drawLyingFrame(Graphics2D g, BufferedImage frame, int x, int y, PatientData p) {
             int height = 52;
             int width = Math.max(1, (int) Math.round(height * frame.getWidth() / (double) frame.getHeight()));
             Graphics2D t = (Graphics2D) g.create();
             t.translate(x + PLAYER_WIDTH / 2.0, y + 6);
-            t.rotate(p.roomIndex >= 0 && p.roomIndex < 7 ? -Math.PI / 2 : Math.PI / 2);
+            t.rotate(p.roomIndex >= 7 && p.roomIndex < 14 ? -Math.PI / 2 : Math.PI / 2);   // head on the pillow: right beds have it on the left
             t.drawImage(frame, -width / 2, -height / 2, width, height, null);
             t.setColor(new Color(132, 172, 216, 190));       // blanket over the legs
             t.fillRoundRect(-width / 2 - 1, 2, width + 2, height / 2 - 2, 8, 8);
@@ -4386,12 +4463,15 @@ public class Program {
                 }
                 return;
             }
-            // Quarantine finished: walks to the gate, then straight out through it
+            // Quarantine finished: walks to the gate, waits for a taxi, the gate slides open, they walk out and get in
             if (p.leaving) {
                 if (p.exiting) {
-                    p.posX += (GATE_MOUTH_X - p.posX) * 0.08f;
+                    RoadTrafficCar taxi = p.pickupCar;
+                    float doorX = taxi != null ? taxi.x + taxi.width / 2f - PLAYER_WIDTH / 2f : GATE_MOUTH_X;
+                    p.posX += (doorX - p.posX) * 0.08f;
                     p.currentY += GATE_WALK_SPEED;
-                    if (p.currentY >= GATE_OUTSIDE_Y && !departedPatients.contains(p)) {
+                    if (p.currentY >= GATE_OUTSIDE_Y - 4f && !departedPatients.contains(p)) {
+                        if (taxi != null) taxi.pickupState = 2;              // door shut, the taxi drives off
                         departedPatients.add(p);
                         dischargedCount++;
                         addPop(p, "HOME!", new Color(245, 200, 112));
@@ -4407,8 +4487,19 @@ public class Program {
                         addNotice(msg + "  +75", new Color(132, 214, 165));
                         if (p.farewell != null && !p.farewell.isEmpty()) addNotice(nameOf(p) + ": \"" + p.farewell + "\"", new Color(160, 235, 180));
                     }
-                } else if (travelTo(p, false, 1, GATE_MOUTH_X, GATE_MOUTH_Y, 1.2f)) {
-                    p.exiting = true;
+                } else {
+                    boolean atMouth = travelTo(p, false, 1, GATE_MOUTH_X, GATE_MOUTH_Y, 1.2f)
+                            || (!p.isInside && Math.abs(p.posX - GATE_MOUTH_X) < 24f && Math.abs(p.currentY - GATE_MOUTH_Y) < 24f);
+                    if (atMouth) {
+                        if (p.pickupWaitSince == 0L) p.pickupWaitSince = nowMs;
+                        RoadTrafficCar taxi = p.pickupCar;
+                        if (roadCarSprites != null && (taxi == null || !roadTraffic.contains(taxi) || taxi.pickupState == 2)) {
+                            p.pickupCar = taxi = spawnPickupCar();           // null while the road is busy: keep waiting
+                        }
+                        boolean taxiReady = taxi != null && taxi.pickupState == 1;
+                        boolean gaveUpWaiting = roadCarSprites == null || nowMs - p.pickupWaitSince > 25_000L;   // never leave someone stuck
+                        if ((taxiReady || gaveUpWaiting) && gateOpen >= 0.9f) p.exiting = true;
+                    }
                 }
                 return;
             }
@@ -5798,6 +5889,22 @@ public class Program {
             return clip;
         }
 
+        /** Picks the background track: yard / interior, with the music ducked (or a dedicated track) for the pause menu and event cards. */
+        private void updateMusic() {
+            if (Game.screens().current() != this) return;            // the title menu runs its own music
+            Music.setMuted(!soundOn);
+            if (pauseMenuOpen) {
+                if (Music.has("pause")) { Music.play("pause"); Music.setDucked(false); }
+                else { Music.play(insideBuilding != null ? "interior" : "yard"); Music.setDucked(true); }
+            } else if (cardOpen() || endScreenOpen) {
+                if (Music.has("event")) { Music.play("event"); Music.setDucked(false); }
+                else { Music.play(insideBuilding != null ? "interior" : "yard"); Music.setDucked(true); }
+            } else {
+                Music.play(insideBuilding != null && Music.has("interior") ? "interior" : "yard");
+                Music.setDucked(false);
+            }
+        }
+
         /** Rain hiss while it rains in the yard, crickets on calm nights; both stop indoors and while a menu is open. */
         private void updateAmbient() {
             boolean outdoors = insideBuilding == null && !pauseMenuOpen && !endScreenOpen && !cardOpen() && soundOn && !soundBroken;
@@ -6011,7 +6118,7 @@ public class Program {
                 }
                 if (supplyTruckActive) drawArrivalTruck(g, supplyTruckSprite, supplyTruckPosX, ARRIVAL_TRUCK_Y);
                 if (garbageTruckActive) drawArrivalTruck(g, garbageTruckSprite, garbageTruckPosX, ARRIVAL_TRUCK_Y);
-                if (stackedTrashCount > 0) drawStackedTrash(g, 340, 435, stackedTrashCount);
+                if (stackedTrashCount > 0) drawStackedTrash(g, (int) TRASH_PILE_X + 20, 435, stackedTrashCount);
                 renderGroundMess(g);
                 renderToolStands(g);
 
@@ -6061,8 +6168,33 @@ public class Program {
 
         private void renderWallOverlay(Graphics2D g) {
             if (wallOverlayImage == null) return;
-            int drawHeight = (int) Math.round(wallOverlayImage.getHeight() * WORLD_WIDTH / (double) wallOverlayImage.getWidth());
+            int imgW = wallOverlayImage.getWidth(), imgH = wallOverlayImage.getHeight();
+            double sc = WORLD_WIDTH / (double) imgW;                          // overlay pixels -> world pixels
+            int drawHeight = (int) Math.round(imgH * sc);
+            if (gateOpen <= 0.001f) {
+                g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
+                return;
+            }
+            int sx0 = (int) Math.round(GATE_LEAF_FROM / sc), sx1 = (int) Math.round(GATE_LEAF_TO / sc), sxm = (sx0 + sx1) / 2;
+            if (gateLeafLeft == null) {
+                gateLeafLeft = wallOverlayImage.getSubimage(sx0, 0, sxm - sx0, imgH);
+                gateLeafRight = wallOverlayImage.getSubimage(sxm, 0, sx1 - sxm, imgH);
+            }
+            java.awt.Shape oldClip = g.getClip();
+            // the wall and both pillars stay where they are
+            g.setClip(0, WALL_OVERLAY_Y, GATE_LEAF_FROM, drawHeight);
             g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
+            g.setClip(GATE_LEAF_TO, WALL_OVERLAY_Y, WORLD_WIDTH - GATE_LEAF_TO, drawHeight);
+            g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
+            // the two gate leaves slide apart, disappearing behind the pillars
+            int slide = Math.round(GATE_SLIDE * gateOpen);
+            int mid = (GATE_LEAF_FROM + GATE_LEAF_TO) / 2;
+            int leftW = (int) Math.round(gateLeafLeft.getWidth() * sc), rightW = (int) Math.round(gateLeafRight.getWidth() * sc);
+            g.setClip(GATE_LEAF_FROM, WALL_OVERLAY_Y, mid - GATE_LEAF_FROM, drawHeight);
+            g.drawImage(gateLeafLeft, GATE_LEAF_FROM - slide, WALL_OVERLAY_Y, leftW, drawHeight, null);
+            g.setClip(mid, WALL_OVERLAY_Y, GATE_LEAF_TO - mid, drawHeight);
+            g.drawImage(gateLeafRight, mid + slide, WALL_OVERLAY_Y, rightW, drawHeight, null);
+            g.setClip(oldClip);
         }
 
         private final java.util.Map<BufferedImage, double[]> torchTipCache = new java.util.IdentityHashMap<>();
@@ -7161,6 +7293,11 @@ public class Program {
             BufferedImage sheet = isFemale ? femalePatientSheet : malePatientSheet;
             BufferedImage frame = patient != null ? currentPatientFrame(patient) : null;
             boolean lying = patient != null && patient.lyingDown && frame != null;
+            if (lying && patient.roomIndex >= 0) {                  // lie exactly on their bed, not beside it
+                float[] bed = bedCenter(patient.roomIndex);
+                x = Math.round(bed[0] - PLAYER_WIDTH / 2f);
+                y = Math.round(bed[1] - 6f);
+            }
             if (lying) {
                 drawLyingFrame(g, frame, x, y, patient);
             } else if (frame != null) {
