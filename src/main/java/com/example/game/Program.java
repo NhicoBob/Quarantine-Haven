@@ -46,7 +46,7 @@ public class Program {
     private static final int ARRIVAL_TRUCK_Y = ROAD_LANE_UPPER_Y + (ROAD_CAR_HEIGHT - ARRIVAL_TRUCK_HEIGHT) / 2;
     private static final float HIRE_DROP_OFF_X = 700f;   // the recruitment van drops the new hire when it passes the gate
     // Pedestrians stroll along the pavement between the wall and the road (much slower than the cars)
-    private static final int PEDESTRIAN_HEIGHT = 62;
+    private static final int PEDESTRIAN_HEIGHT = 60;
     private static final float PEDESTRIAN_SPEED = 26.0f;       // px per second (cars do 132)
     private static final int PEDESTRIAN_LANE_RIGHT_Y = 591;    // feet of someone walking right
     private static final int PEDESTRIAN_LANE_LEFT_Y = 603;     // feet of someone walking left (nearer the road)
@@ -1614,7 +1614,12 @@ public class Program {
         // The gate sits in the gap between the two wall pieces: it is solid, nobody walks through or onto it
         private final Rectangle gateWall = new Rectangle(560, 470, 326, 100);
         private final Rectangle leftWall = new Rectangle(74, 42, 48, 428);
-        private final Rectangle rightFence = new Rectangle(1104, 42, 48, 428);
+        private final Rectangle rightFence = new Rectangle(1086, 42, 66, 428);
+        // things standing in the yard next to the basketball court (map_bg2.png): two benches and two bushes
+        private final Rectangle[] yardProps = {
+                new Rectangle(922, 242, 52, 20), new Rectangle(986, 242, 52, 20),
+                new Rectangle(886, 238, 36, 30), new Rectangle(1038, 238, 36, 30)
+        };
         // ---------- WARD INTERIOR (interior_map.png) ----------
         // The art has 7 small ward rooms down each side wall (each with a doorway on its inner edge), a 6-room medical
         // block in the middle, an UP staircase on the left and a DOWN staircase on the right. Rooms repeat every 101px.
@@ -1763,7 +1768,8 @@ public class Program {
 
         public ShelterScreen() {
             super("SHELTER_SCREEN");
-            mapBgImage = loadImage("/map_bg.png");
+            mapBgImage = loadImage("/map_bg2.png");                 // new yard art: basketball court, no gate (the gate is drawn by the game)
+            if (mapBgImage == null) mapBgImage = loadImage("/map_bg.png");
             interiorBgImage = loadImage("/interior_map.png");
             interiorUpperBgImage = loadImage("/interior_map_upper.png");
             if (interiorUpperBgImage == null) {
@@ -1775,10 +1781,7 @@ public class Program {
             interiorBg2Image = loadImage("/interior_map_2.png");
             interiorUpperBg2Image = loadImage("/interior_map_upper_2.png");
             storageBgImage = loadImage("/storage_room.png");
-            wallOverlayImage = loadImage("/wall_gate_overlay.png");
-            if (wallOverlayImage == null) {
-                System.err.println("wall_gate_overlay.png not found on the classpath - put it in src/main/resources next to map_bg.png");
-            }
+            // (the gate is now drawn from GateArt.java; wall_gate_overlay.png is no longer used)
             overseerSheet = trimTransparent(loadImage("/overseer_sprite.png"));
             overseerWalkDown = loadFrames("/overseer_walk_down.png", false);
             overseerWalkUp = loadFrames("/overseer_walk_up.png", false);
@@ -2863,6 +2866,9 @@ public class Program {
             for (Rectangle wall : lowerBuildingWalls) {
                 if (player.intersects(wall)) return false;
             }
+            for (Rectangle prop : yardProps) {
+                if (player.intersects(prop)) return false;
+            }
             for (Rectangle buildingWall : buildingWalls) {
                 if (player.intersects(buildingWall)) return false;
             }
@@ -3327,6 +3333,9 @@ public class Program {
             }
             for (Rectangle wall : lowerBuildingWalls) {
                 if (rect.intersects(wall)) return true;
+            }
+            for (Rectangle prop : yardProps) {
+                if (rect.intersects(prop)) return true;
             }
             return rect.intersects(bottomWallLeft) || rect.intersects(bottomWallRight) || rect.intersects(gateWall) ||
                     rect.intersects(leftWall) || rect.intersects(rightFence);
@@ -4157,12 +4166,20 @@ public class Program {
         private static final float REST_HP_LOW = 40f;          // this weak: go to your own bed and lie down
         private static final float REST_HP_DONE = 75f;         // ...until you're back up to this
         private static final float REST_HEAL_PER_TICK = 0.025f;
-        private static final String[] GAME_NAMES = {"Chess", "Cards", "Ball toss", "Chat"};
+        private static final String[] GAME_NAMES = {"Chess", "Cards", "Ball toss", "Chat", "Basketball"};
         private static final String[][] GAME_LINES = {
                 {"Your move.", "Hmm... let me think.", "Check!", "Careful with that knight."},
                 {"Read 'em and weep!", "Go fish?", "I fold.", "Deal again."},
                 {"Nice catch!", "Over here!", "Whoa, too high!", "Again!"},
-                {"Did you hear that?", "I miss home too.", "Tell me more.", "Ha, really?"}};
+                {"Did you hear that?", "I miss home too.", "Tell me more.", "Ha, really?"},
+                {"Pass it here!", "Nice shot!", "Defence!", "Too easy!", "Game point!"}};
+        // the basketball court painted on map_bg2.png (world pixels): hoops at x 750 and x 1030, centre line at y 152
+        private static final float COURT_HOOP_LEFT_X = 752f, COURT_HOOP_RIGHT_X = 1030f, COURT_HOOP_Y = 152f;
+
+        private boolean basketballBusy() {
+            for (PatientData q : patients) if (q.playKind == 4 && q.playState != 0) return true;
+            return false;
+        }
 
         private boolean isCritical(PatientData p) {
             return !p.leaving && !p.arriving && !p.exiting && p.hp < CRITICAL_HP && !p.need.equals("HEALTHY");
@@ -4191,10 +4208,13 @@ public class Program {
             boolean outdoors = weather != WEATHER_RAIN && p.rand.nextBoolean();
             boolean inside = !outdoors;
             int floor = inside ? (p.isInside ? p.floor : 1) : 1;
-            float[] spot = outdoors ? randomSpot(p.rand, false, 200, 700, 350, 100)
+            boolean court = outdoors && !basketballBusy() && p.rand.nextInt(100) < 60;      // outdoor games are often basketball
+            int kind = court ? 4 : p.rand.nextInt(GAME_NAMES.length - 1);
+            float[] spot = court ? new float[]{790f + p.rand.nextInt(50), 150f + p.rand.nextInt(12)}
+                    : outdoors ? randomSpot(p.rand, false, 200, 700, 350, 100)
                     : randomSpot(p.rand, true, INDOOR_ROAM_X, INDOOR_ROAM_W - 60, INDOOR_ROAM_Y, INDOOR_ROAM_H);
             if (collidesIn(inside, spot[0], spot[1])) return false;
-            float gap = 38f;
+            float gap = court ? 80f : 38f;
             float partnerX = spot[0] + gap;
             boolean partnerRight = true;
             if (collidesIn(inside, partnerX, spot[1])) {
@@ -4202,7 +4222,6 @@ public class Program {
                 partnerRight = false;
                 if (collidesIn(inside, partnerX, spot[1])) return false;
             }
-            int kind = p.rand.nextInt(GAME_NAMES.length);
             p.playPartner = partner;
             partner.playPartner = p;
             p.playHost = true;
@@ -4333,6 +4352,29 @@ public class Program {
                     g.fillOval((int) bx - 3, (int) byy - 3, 7, 7);
                     break;
                 }
+                case 4: {       // basketball: pass, pass back, then a shot at the nearer hoop
+                    double t = (now % 3600L) / 3600.0;
+                    double ax = p.posX + PLAYER_WIDTH / 2.0, ay = fy - 30, bx2 = q.posX + PLAYER_WIDTH / 2.0, by2 = fy - 30;
+                    double hx = ax < (COURT_HOOP_LEFT_X + COURT_HOOP_RIGHT_X) / 2 ? COURT_HOOP_LEFT_X : COURT_HOOP_RIGHT_X;
+                    double x, y, f;
+                    if (t < 0.28) { f = t / 0.28; x = ax + (bx2 - ax) * f; y = ay + (by2 - ay) * f - Math.sin(f * Math.PI) * 10; }
+                    else if (t < 0.56) { f = (t - 0.28) / 0.28; x = bx2 + (ax - bx2) * f; y = by2 + (ay - by2) * f - Math.sin(f * Math.PI) * 10; }
+                    else if (t < 0.82) { f = (t - 0.56) / 0.26; x = ax + (hx - ax) * f; y = ay + (COURT_HOOP_Y - ay) * f - Math.sin(f * Math.PI) * 34; }
+                    else { f = (t - 0.82) / 0.18; x = hx + (ax - hx) * f; y = COURT_HOOP_Y + (ay - COURT_HOOP_Y) * f + Math.abs(Math.sin(f * Math.PI * 3)) * -8; }
+                    g.setColor(new Color(0, 0, 0, 50));
+                    g.fillOval((int) x - 4, (int) fy - 3, 8, 3);
+                    g.setColor(new Color(224, 112, 40));
+                    g.fillOval((int) x - 4, (int) y - 4, 9, 9);
+                    g.setColor(new Color(80, 40, 16));
+                    g.drawOval((int) x - 4, (int) y - 4, 9, 9);
+                    g.drawLine((int) x - 4, (int) y, (int) x + 4, (int) y);
+                    if (t >= 0.80 && t < 0.92) {
+                        g.setFont(new Font("SansSerif", Font.BOLD, 11));
+                        g.setColor(new Color(255, 232, 170));
+                        g.drawString("SWISH!", (int) hx - 18, (int) COURT_HOOP_Y - 18 - (int) ((t - 0.80) * 60));
+                    }
+                    break;
+                }
                 default:
                     break;
             }
@@ -4353,7 +4395,7 @@ public class Program {
                 long slot = now / 3200L;
                 PatientData speaker = slot % 2 == 0 ? p : q;
                 String line = lines[(int) ((slot / 2 + p.id) % lines.length)];
-                int top = Math.max(indoors ? 104 : 205, (int) speaker.currentY - 66);
+                int top = Math.max(indoors ? 104 : (p.playKind == 4 ? 134 : 205), (int) speaker.currentY - 66);
                 drawSpeechBubble(g, line, (int) speaker.posX + PLAYER_WIDTH / 2, top);
                 drawEntityLabel(g, GAME_NAMES[p.playKind].toUpperCase(), (int) Math.round(mx), (int) fy + 14, new Color(255, 232, 170));
             }
@@ -4455,6 +4497,7 @@ public class Program {
 
             // Just arrived: walks up from the pavement through the gate into the grounds
             if (p.arriving) {
+                if (p.currentY > 574f && gateOpen < 0.85f) return;      // wait outside until the gate has slid open
                 p.currentY -= GATE_WALK_SPEED;
                 if (p.currentY <= GATE_MOUTH_Y) {
                     p.currentY = GATE_MOUTH_Y;
@@ -5531,7 +5574,7 @@ public class Program {
                     c.text = "A wealthy donor asks to be quarantined here. They will be demanding, but the reward is real.";
                     c.color = new Color(245, 200, 112);
                     c.options.add(option("Accept the VIP", "+400 pts and +200 score if they go home healthy. They fall ill twice as often, and -300 score if they die.", () -> {
-                        PatientData vip = new PatientData(nextPatientId++, 700, GATE_OUTSIDE_Y, false, 1);
+                        PatientData vip = new PatientData(nextPatientId++, GATE_MOUTH_X, GATE_OUTSIDE_Y - 4, false, 1);
                         vip.arrivalDay = day;
                         vip.arriving = true;
                         vip.vip = true;
@@ -5613,7 +5656,7 @@ public class Program {
         // ---- drawing ----
         private void renderGoalsCard(Graphics2D g) {
             if (dailyGoals.isEmpty() || insideBuilding != null) return;
-            int x = 24, y = 181, w = 300, h = 22 + dailyGoals.size() * 17;
+            int x = 24, y = 142, w = 300, h = 22 + dailyGoals.size() * 17;
             g.setColor(new Color(8, 15, 23, 190));
             g.fillRoundRect(x, y, w, h, 9, 9);
             g.setFont(new Font("SansSerif", Font.BOLD, 9));
@@ -5997,7 +6040,7 @@ public class Program {
             // New patients walk in through the gate
             final int arrivals = newPatientsToday();
             for (int i = 0; i < arrivals; i++) {
-                PatientData newcomer = new PatientData(nextPatientId++, 640 + (i % 3) * 120 - (i / 3) * 60, GATE_OUTSIDE_Y, false, 1);
+                PatientData newcomer = new PatientData(nextPatientId++, GATE_MOUTH_X - 18 + (i % 2) * 30, GATE_OUTSIDE_Y - 4 + (i / 2) * 15, false, 1);   // a tight queue right outside the gate
                 newcomer.arrivalDay = day;
                 newcomer.arriving = true;
                 patients.add(newcomer);
@@ -6166,36 +6209,30 @@ public class Program {
             renderNotices(g);
         }
 
+        /** Draws the two gate leaves (art embedded in GateArt.java). They slide apart behind the pillars as gateOpen goes 0 -> 1. */
         private void renderWallOverlay(Graphics2D g) {
-            if (wallOverlayImage == null) return;
-            int imgW = wallOverlayImage.getWidth(), imgH = wallOverlayImage.getHeight();
-            double sc = WORLD_WIDTH / (double) imgW;                          // overlay pixels -> world pixels
-            int drawHeight = (int) Math.round(imgH * sc);
-            if (gateOpen <= 0.001f) {
-                g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
-                return;
+            if (gateLeafLeft == null && gateLeafRight == null && !gateArtFailed) {
+                try {
+                    BufferedImage art = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(
+                            java.util.Base64.getDecoder().decode(GateArt.PNG_BASE64)));
+                    int half = art.getWidth() / 2;
+                    gateLeafLeft = art.getSubimage(0, 0, half, art.getHeight());
+                    gateLeafRight = art.getSubimage(half, 0, art.getWidth() - half, art.getHeight());
+                } catch (Exception e) {
+                    gateArtFailed = true;
+                }
             }
-            int sx0 = (int) Math.round(GATE_LEAF_FROM / sc), sx1 = (int) Math.round(GATE_LEAF_TO / sc), sxm = (sx0 + sx1) / 2;
-            if (gateLeafLeft == null) {
-                gateLeafLeft = wallOverlayImage.getSubimage(sx0, 0, sxm - sx0, imgH);
-                gateLeafRight = wallOverlayImage.getSubimage(sxm, 0, sx1 - sxm, imgH);
-            }
+            if (gateLeafLeft == null) return;
+            int leftW = gateLeafLeft.getWidth(), rightW = gateLeafRight.getWidth();
+            int slide = Math.round((leftW + 2) * Math.max(0f, Math.min(1f, gateOpen)));
             java.awt.Shape oldClip = g.getClip();
-            // the wall and both pillars stay where they are
-            g.setClip(0, WALL_OVERLAY_Y, GATE_LEAF_FROM, drawHeight);
-            g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
-            g.setClip(GATE_LEAF_TO, WALL_OVERLAY_Y, WORLD_WIDTH - GATE_LEAF_TO, drawHeight);
-            g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
-            // the two gate leaves slide apart, disappearing behind the pillars
-            int slide = Math.round(GATE_SLIDE * gateOpen);
-            int mid = (GATE_LEAF_FROM + GATE_LEAF_TO) / 2;
-            int leftW = (int) Math.round(gateLeafLeft.getWidth() * sc), rightW = (int) Math.round(gateLeafRight.getWidth() * sc);
-            g.setClip(GATE_LEAF_FROM, WALL_OVERLAY_Y, mid - GATE_LEAF_FROM, drawHeight);
-            g.drawImage(gateLeafLeft, GATE_LEAF_FROM - slide, WALL_OVERLAY_Y, leftW, drawHeight, null);
-            g.setClip(mid, WALL_OVERLAY_Y, GATE_LEAF_TO - mid, drawHeight);
-            g.drawImage(gateLeafRight, mid + slide, WALL_OVERLAY_Y, rightW, drawHeight, null);
+            g.setClip(GateArt.X, GateArt.Y, leftW, GateArt.HEIGHT);
+            g.drawImage(gateLeafLeft, GateArt.X - slide, GateArt.Y, null);
+            g.setClip(GateArt.X + leftW, GateArt.Y, rightW, GateArt.HEIGHT);
+            g.drawImage(gateLeafRight, GateArt.X + leftW + slide, GateArt.Y, null);
             g.setClip(oldClip);
         }
+        private boolean gateArtFailed = false;
 
         private final java.util.Map<BufferedImage, double[]> torchTipCache = new java.util.IdentityHashMap<>();
 
@@ -7117,30 +7154,33 @@ public class Program {
                     g.drawString("LOST " + lostCount + "/" + LOSE_DEATHS, x + 16 + vw + 10, panelY + 102);
                 }
             }
+            // the two info strips sit at the bottom-left so the basketball court stays visible
+            int stripY = WORLD_HEIGHT - 38;
             g.setColor(new Color(8, 15, 23, 224));
-            g.fillRoundRect(24, 141, 620, 30, 9, 9);
+            g.fillRoundRect(24, stripY, 520, 30, 9, 9);
             g.setColor(new Color(244, 153, 75));
-            g.fillRoundRect(24, 141, 3, 30, 3, 3);
+            g.fillRoundRect(24, stripY, 3, 30, 3, 3);
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(244, 183, 127));
-            g.drawString("LATEST", 39, 160);
-            drawFittedString(g, currentEvent, 89, 160, 540,
+            g.drawString("LATEST", 39, stripY + 19);
+            drawFittedString(g, currentEvent, 89, stripY + 19, 445,
                     new Font("SansSerif", Font.PLAIN, 10));
+            int playY = stripY - 36;
             g.setColor(new Color(8, 15, 23, 224));
-            g.fillRoundRect(654, 141, 522, 30, 9, 9);
+            g.fillRoundRect(24, playY, 520, 30, 9, 9);
             g.setColor(new Color(107, 177, 196));
-            g.fillRoundRect(654, 141, 3, 30, 3, 3);
+            g.fillRoundRect(24, playY, 3, 30, 3, 3);
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(151, 177, 188));
-            g.drawString("PLAY", 669, 160);
-            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL DOC · 5 RECALL · H HIRE · BKSP PAUSE";
-            drawFittedString(g, controlSummary, 700, 160, 385,
+            g.drawString("PLAY", 39, playY + 19);
+            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL DOC · 5 RECALL · H HIRE · BKSP PAUSE · M MUTE";
+            drawFittedString(g, controlSummary, 72, playY + 19, 380,
                     new Font("SansSerif", Font.PLAIN, 9));
             String displayMode = Game.config().graphics().getDisplayMode() == DisplayMode.FULLSCREEN
                     ? "F11 FULLSCREEN" : "F11 WINDOWED";
             g.setFont(new Font("SansSerif", Font.BOLD, 9));
             g.setColor(new Color(151, 177, 188));
-            g.drawString(displayMode, 1090, 160);
+            g.drawString(displayMode, 456, playY + 19);
         }
 
         private void renderInteriorHud(Graphics2D g) {
