@@ -46,7 +46,7 @@ public class Program {
     private static final int ARRIVAL_TRUCK_Y = ROAD_LANE_UPPER_Y + (ROAD_CAR_HEIGHT - ARRIVAL_TRUCK_HEIGHT) / 2;
     private static final float HIRE_DROP_OFF_X = 700f;   // the recruitment van drops the new hire when it passes the gate
     // Pedestrians stroll along the pavement between the wall and the road (much slower than the cars)
-    private static final int PEDESTRIAN_HEIGHT = 60;
+    private static final int PEDESTRIAN_HEIGHT = 44;
     private static final float PEDESTRIAN_SPEED = 26.0f;       // px per second (cars do 132)
     private static final int PEDESTRIAN_LANE_RIGHT_Y = 591;    // feet of someone walking right
     private static final int PEDESTRIAN_LANE_LEFT_Y = 603;     // feet of someone walking left (nearer the road)
@@ -1039,7 +1039,7 @@ public class Program {
 
         /** If the overseer ends up inside furniture (e.g. an old save from before a wall was added), step out to the nearest free spot. */
         private void unstickOverseer() {
-            if (insideBuilding == null || canMoveTo(overseerX, overseerY)) return;
+            if (canMoveTo(overseerX, overseerY)) return;          // (works in the yard too, e.g. a save made before a wall was fixed)
             for (int r = 4; r <= 260; r += 4) {
                 for (int dx = -r; dx <= r; dx += 4) {
                     for (int dy = -r; dy <= r; dy += 4) {
@@ -1069,6 +1069,9 @@ public class Program {
         }
         private final List<Memorial> memorial = new ArrayList<>();
         private int lostCount = 0;
+        private boolean endlessMode = false;      // chosen after a win: the run goes on with no goal, only the lose conditions
+        private int lostBaseline = 0;             // residents lost before going endless (a fresh set of lives)
+        private String wonGrade = "";
         private boolean endScreenOpen = false, runWon = false, endNewBest = false;
         private String endReason = "", endGrade = "";
         private int endRow = 0, endDays = 0, endSaved = 0, endLost = 0, endScore = 0, bestScore = 0;
@@ -1131,7 +1134,7 @@ public class Program {
                 addNotice("The VIP is gone... the shelter's reputation takes a hit (-300).", new Color(225, 112, 83));
             }
             String msg = "In memory: " + m.name + ", Day " + m.day + " (" + m.cause + ").  -100";
-            currentEvent = "WARNING: " + m.name + " died of " + m.cause + "! (" + lostCount + "/" + LOSE_DEATHS + " lost, -100)";
+            currentEvent = "WARNING: " + m.name + " died of " + m.cause + "! (" + (lostCount - lostBaseline) + "/" + LOSE_DEATHS + " lost, -100)";
             addNotice(msg, new Color(225, 112, 83));
         }
 
@@ -1158,13 +1161,13 @@ public class Program {
 
         private void checkRunEnd() {
             if (endScreenOpen) return;
-            if (lostCount >= LOSE_DEATHS) {
+            if (lostCount - lostBaseline >= LOSE_DEATHS) {
                 finishRun(false, LOSE_DEATHS + " residents died on your watch. The authorities have closed the shelter.");
             } else if (score < LOSE_SCORE) {
                 finishRun(false, "Your score fell below zero - the shelter lost its funding and was shut down.");
-            } else if (day > WIN_DAYS) {
+            } else if (!endlessMode && day > WIN_DAYS) {
                 finishRun(true, "You kept the shelter running for " + WIN_DAYS + " days. The outbreak is under control!");
-            } else if (dischargedCount >= WIN_DISCHARGED) {
+            } else if (!endlessMode && dischargedCount >= WIN_DISCHARGED) {
                 finishRun(true, "You sent " + WIN_DISCHARGED + " residents home safely. Mission accomplished!");
             }
         }
@@ -1176,7 +1179,9 @@ public class Program {
             endSaved = dischargedCount;
             endLost = lostCount;
             endScore = score;
-            endGrade = gradeFor(won, endDays, endLost);
+            endGrade = endlessMode && !won ? wonGrade : gradeFor(won, endDays, endLost);   // after a win the victory grade stays
+            if (won) wonGrade = endGrade;
+            if (endlessMode && !won) reason = "Your victory run lasted until Day " + day + ". " + reason;
             int best = readBestScore();
             endNewBest = endScore > best;
             bestScore = Math.max(best, endScore);
@@ -1196,7 +1201,26 @@ public class Program {
                 // nothing to delete
             }
             endScreenOpen = true;
-            currentEvent = won ? "SHELTER SECURED!" : "SHELTER CLOSED.";
+            currentEvent = won ? "SHELTER SECURED!" : endlessMode ? "RUN ENDED." : "SHELTER CLOSED.";
+        }
+
+        /** The buttons on the end screen: a win also offers to keep playing. */
+        private String[] endItems() {
+            return runWon ? new String[]{"CONTINUE PLAYING", "PLAY AGAIN", "MAIN MENU"} : new String[]{"PLAY AGAIN", "MAIN MENU"};
+        }
+
+        /** After a win: carry on with the same shelter, no goal, a fresh set of lives. */
+        private void continueEndless() {
+            long frozenFor = System.currentTimeMillis() - endShownMillis;
+            endScreenOpen = false;
+            endlessMode = true;
+            lostBaseline = lostCount;
+            skipSaveOnExit = false;
+            shiftTimers(frozenFor);                               // nothing "happened" while the end screen was up
+            String msg = "Endless mode: keep the shelter going. You have " + LOSE_DEATHS + " lives again.";
+            currentEvent = msg;
+            addNotice(msg, new Color(132, 214, 165));
+            saveGame();
         }
 
         private void endScreenKey(int keyCode) {
@@ -1206,16 +1230,21 @@ public class Program {
             switch (keyCode) {
                 case KeyEvent.VK_W:
                 case KeyEvent.VK_UP:
+                    endRow = (endRow - 1 + endItems().length) % endItems().length;
+                    break;
                 case KeyEvent.VK_S:
                 case KeyEvent.VK_DOWN:
-                    endRow = 1 - endRow;
+                    endRow = (endRow + 1) % endItems().length;
                     break;
                 case KeyEvent.VK_E:
-                case KeyEvent.VK_ENTER:
+                case KeyEvent.VK_ENTER: {
                     interactionKeyDown = true;                    // a held E must not fire in the new game
-                    if (endRow == 0) startNewGame();
+                    String choice = endItems()[Math.min(endRow, endItems().length - 1)];
+                    if (choice.equals("CONTINUE PLAYING")) continueEndless();
+                    else if (choice.equals("PLAY AGAIN")) startNewGame();
                     else goToMainMenu();
                     break;
+                }
                 default:
                     break;
             }
@@ -1224,8 +1253,9 @@ public class Program {
         private void renderEndScreen(Graphics2D g) {
             g.setColor(new Color(0, 0, 0, 205));
             g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-            Color accent = runWon ? new Color(109, 198, 146) : new Color(225, 112, 83);
-            int panelW = 780, panelH = 540;
+            Color accent = runWon ? new Color(109, 198, 146) : endlessMode ? new Color(236, 170, 60) : new Color(225, 112, 83);
+            String[] items = endItems();
+            int panelW = 780, panelH = 486 + items.length * 54;
             int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
             g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 252), px, py + panelH, new Color(20, 36, 49, 250)));
             g.fillRoundRect(px, py, panelW, panelH, 18, 18);
@@ -1236,7 +1266,7 @@ public class Program {
 
             g.setFont(new Font("SansSerif", Font.BOLD, 32));
             g.setColor(accent);
-            g.drawString(runWon ? "SHELTER SECURED" : "SHELTER CLOSED", px + 30, py + 60);
+            g.drawString(runWon ? "SHELTER SECURED" : endlessMode ? "RUN ENDED" : "SHELTER CLOSED", px + 30, py + 60);
             g.setFont(new Font("SansSerif", Font.PLAIN, 14));
             g.setColor(new Color(214, 226, 230));
             int ry = py + 86;
@@ -1250,7 +1280,8 @@ public class Program {
 
             // stat tiles
             String[] labels = {"DAYS SURVIVED", "PATIENTS SAVED", "PATIENTS LOST", "FINAL SCORE", "GRADE"};
-            String[] values = {endDays + " / " + WIN_DAYS, endSaved + " / " + WIN_DISCHARGED, endLost + " / " + LOSE_DEATHS,
+            String[] values = endlessMode ? new String[]{String.valueOf(endDays), String.valueOf(endSaved), String.valueOf(endLost), String.format("%,d", endScore), endGrade}
+                    : new String[]{endDays + " / " + WIN_DAYS, endSaved + " / " + WIN_DISCHARGED, endLost + " / " + LOSE_DEATHS,
                     String.format("%,d", endScore), endGrade};
             int tileW = 134, tileH = 92, tileGap = 12;
             int tx0 = px + 30, ty = py + 134;
@@ -1299,8 +1330,11 @@ public class Program {
             }
 
             // buttons
-            String[] items = {"PLAY AGAIN", "MAIN MENU"};
-            String[] hints = {"Start a brand new run - can you beat your best?", "Back to the title screen."};
+            String[] hints = new String[items.length];
+            for (int i = 0; i < items.length; i++) {
+                hints[i] = items[i].equals("CONTINUE PLAYING") ? "Keep going with the same shelter - no goal, " + LOSE_DEATHS + " fresh lives."
+                        : items[i].equals("PLAY AGAIN") ? "Start a brand new run - can you beat your best?" : "Back to the title screen.";
+            }
             int by0 = py + 392;
             for (int i = 0; i < items.length; i++) {
                 int by = by0 + i * 54;
@@ -1605,9 +1639,9 @@ public class Program {
         };
         private static final String STORAGE_ROOM_NAME = "STORAGE ROOM";
         private final String[] buildingNames = {"PATIENT WARD 1", "PATIENT WARD 2", STORAGE_ROOM_NAME}; // 3rd building = storage room
+        // the small building at the lower left is solid all the way across (art spans x 137-288, y 380-462)
         private final Rectangle[] lowerBuildingWalls = {
-                new Rectangle(132, 382, 58, 116),
-                new Rectangle(234, 382, 56, 116)
+                new Rectangle(134, 378, 158, 86)
         };
         private final Rectangle bottomWallLeft = new Rectangle(74, 470, 486, 100);
         private final Rectangle bottomWallRight = new Rectangle(886, 470, 234, 100);
@@ -5454,7 +5488,7 @@ public class Program {
 
         /** Chooses (or declines to choose) today's decision event. Returns null when it is a quiet day. */
         private EventCard rollDawnEvent() {
-            if (day < 4 || day > WIN_DAYS || eventRandom.nextFloat() > 0.55f) return null;
+            if (day < 4 || (!endlessMode && day > WIN_DAYS) || eventRandom.nextFloat() > 0.55f) return null;
             List<Integer> types = new ArrayList<>(Arrays.asList(0, 1, 2, 3, 4));
             types.remove(Integer.valueOf(lastEventType));
             Collections.shuffle(types, eventRandom);
@@ -5693,6 +5727,7 @@ public class Program {
             g.setFont(new Font("SansSerif", Font.PLAIN, 12));
             g.setColor(new Color(163, 188, 196));
             g.drawString(summaryDay == 1 ? "A calm first day - well done, Overseer. It gets busier from here."
+                    : endlessMode ? "Day " + day + " begins  -  " + (lostCount - lostBaseline) + " / " + LOSE_DEATHS + " residents lost this run"
                     : "Day " + day + " of " + WIN_DAYS + " begins  -  " + lostCount + " / " + LOSE_DEATHS + " residents lost so far", x + 28, y + 68);
             String[] labels = {"TREATED", "LOST", "SENT HOME", "SUPPLIES USED", "SCORE"};
             String[] vals = {String.valueOf(sumTreated), String.valueOf(sumLost), String.valueOf(sumDischarged),
@@ -6065,7 +6100,7 @@ public class Program {
                 addNotice("More people are being sent to the shelter now - make sure you have enough doctors and beds!", new Color(240, 140, 95));
             }
             rollDailyGoals();
-            if (day <= WIN_DAYS) {
+            if (endlessMode || day <= WIN_DAYS) {
                 pendingCard = todaysEvent;
                 openSummary();
             }
@@ -6215,9 +6250,15 @@ public class Program {
                 try {
                     BufferedImage art = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(
                             java.util.Base64.getDecoder().decode(GateArt.PNG_BASE64)));
-                    int half = art.getWidth() / 2;
-                    gateLeafLeft = art.getSubimage(0, 0, half, art.getHeight());
-                    gateLeafRight = art.getSubimage(half, 0, art.getWidth() - half, art.getHeight());
+                    // shrink the art (vertically) so the gate is no taller than the pillars + a little arch
+                    java.awt.Image small = art.getScaledInstance(art.getWidth(), GATE_DRAW_HEIGHT, java.awt.Image.SCALE_AREA_AVERAGING);
+                    BufferedImage scaled = new BufferedImage(art.getWidth(), GATE_DRAW_HEIGHT, BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D sg = scaled.createGraphics();
+                    sg.drawImage(small, 0, 0, null);
+                    sg.dispose();
+                    int half = scaled.getWidth() / 2;
+                    gateLeafLeft = scaled.getSubimage(0, 0, half, scaled.getHeight());
+                    gateLeafRight = scaled.getSubimage(half, 0, scaled.getWidth() - half, scaled.getHeight());
                 } catch (Exception e) {
                     gateArtFailed = true;
                 }
@@ -6226,13 +6267,15 @@ public class Program {
             int leftW = gateLeafLeft.getWidth(), rightW = gateLeafRight.getWidth();
             int slide = Math.round((leftW + 2) * Math.max(0f, Math.min(1f, gateOpen)));
             java.awt.Shape oldClip = g.getClip();
-            g.setClip(GateArt.X, GateArt.Y, leftW, GateArt.HEIGHT);
-            g.drawImage(gateLeafLeft, GateArt.X - slide, GateArt.Y, null);
-            g.setClip(GateArt.X + leftW, GateArt.Y, rightW, GateArt.HEIGHT);
-            g.drawImage(gateLeafRight, GateArt.X + leftW + slide, GateArt.Y, null);
+            g.setClip(GateArt.X, GATE_DRAW_Y, leftW, GATE_DRAW_HEIGHT);
+            g.drawImage(gateLeafLeft, GateArt.X - slide, GATE_DRAW_Y, null);
+            g.setClip(GateArt.X + leftW, GATE_DRAW_Y, rightW, GATE_DRAW_HEIGHT);
+            g.drawImage(gateLeafRight, GateArt.X + leftW + slide, GATE_DRAW_Y, null);
             g.setClip(oldClip);
         }
         private boolean gateArtFailed = false;
+        private static final int GATE_DRAW_HEIGHT = 130;                                         // drawn height (art is 196 tall): lower = smaller gate
+        private static final int GATE_DRAW_Y = GateArt.Y + GateArt.HEIGHT - GATE_DRAW_HEIGHT;     // keeps the bottom on the wall base
 
         private final java.util.Map<BufferedImage, double[]> torchTipCache = new java.util.IdentityHashMap<>();
 
@@ -6517,7 +6560,8 @@ public class Program {
             g.drawString("PAUSED", px + 26, py + 46);
             g.setFont(new Font("SansSerif", Font.PLAIN, 12));
             g.setColor(new Color(163, 188, 196));
-            g.drawString("Day " + day + "/" + WIN_DAYS + "  ·  saved " + dischargedCount + "/" + WIN_DISCHARGED + "  ·  lost " + lostCount + "/" + LOSE_DEATHS
+            g.drawString((endlessMode ? "Day " + day + "  ·  endless  ·  saved " + dischargedCount + "  ·  lost " + (lostCount - lostBaseline) + "/" + LOSE_DEATHS
+                    : "Day " + day + "/" + WIN_DAYS + "  ·  saved " + dischargedCount + "/" + WIN_DISCHARGED + "  ·  lost " + lostCount + "/" + LOSE_DEATHS)
                     + "  ·  score " + String.format("%,d", score), px + 26, py + 68);
 
             for (int i = 0; i < rows; i++) {
@@ -6618,6 +6662,9 @@ public class Program {
             nextPatientId = 1;
             dischargedCount = 0;
             lostCount = 0;
+            endlessMode = false;
+            lostBaseline = 0;
+            wonGrade = "";
             memorial.clear();
             endScreenOpen = false;
             runWon = false;
@@ -6718,6 +6765,9 @@ public class Program {
                 put(pr, "blackoutTonight", blackoutTonight);
                 put(pr, "priorityWard", priorityWard);
                 put(pr, "lostCount", lostCount);
+                put(pr, "endless", endlessMode);
+                put(pr, "lostBaseline", lostBaseline);
+                put(pr, "wonGrade", wonGrade);
                 put(pr, "memorialCount", memorial.size());
                 for (int mi = 0; mi < memorial.size(); mi++) {
                     put(pr, "memorial." + mi, memorial.get(mi).name + "|" + memorial.get(mi).day + "|" + memorial.get(mi).cause);
@@ -6844,6 +6894,9 @@ public class Program {
                 blackoutTonight = getB(pr, "blackoutTonight", false);
                 priorityWard = getI(pr, "priorityWard", -1);
                 lostCount = getI(pr, "lostCount", 0);
+                endlessMode = getB(pr, "endless", false);
+                lostBaseline = getI(pr, "lostBaseline", 0);
+                wonGrade = pr.getProperty("wonGrade", "");
                 memorial.clear();
                 int memCount = getI(pr, "memorialCount", 0);
                 for (int mi = 0; mi < memCount; mi++) {
@@ -7122,7 +7175,7 @@ public class Program {
             g.drawLine(panelX + 18, panelY + 57, panelX + panelWidth - 18, panelY + 57);
             String[] metricLabels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
             String[] metricValues = {
-                    String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size()),
+                    endlessMode ? String.format("%02d  ∞", day) : String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)
             };
@@ -7149,9 +7202,9 @@ public class Program {
                     int vw = g.getFontMetrics().stringWidth(metricValues[i]);
                     g.setFont(new Font("SansSerif", Font.BOLD, 10));
                     g.setColor(new Color(240, 214, 160));
-                    g.drawString("SAVED " + dischargedCount + "/" + WIN_DISCHARGED, x + 16 + vw + 10, panelY + 90);
-                    g.setColor(lostCount > 0 ? new Color(240, 140, 115) : new Color(151, 177, 188));
-                    g.drawString("LOST " + lostCount + "/" + LOSE_DEATHS, x + 16 + vw + 10, panelY + 102);
+                    g.drawString(endlessMode ? "SAVED " + dischargedCount : "SAVED " + dischargedCount + "/" + WIN_DISCHARGED, x + 16 + vw + 10, panelY + 90);
+                    g.setColor(lostCount - lostBaseline > 0 ? new Color(240, 140, 115) : new Color(151, 177, 188));
+                    g.drawString("LOST " + (lostCount - lostBaseline) + "/" + LOSE_DEATHS, x + 16 + vw + 10, panelY + 102);
                 }
             }
             // the two info strips sit at the bottom-left so the basketball court stays visible
@@ -7200,7 +7253,7 @@ public class Program {
             drawFittedString(g, location, panelX + panelWidth - 360, panelY + 24, 340,
                     new Font("SansSerif", Font.BOLD, 11));
             String[] labels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
-            String[] values = {String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size()),
+            String[] values = {endlessMode ? String.format("%02d ∞", day) : String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)};
             Color[] colors = {new Color(244, 174, 103), new Color(213, 231, 235),
