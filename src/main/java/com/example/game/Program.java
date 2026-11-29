@@ -7,6 +7,7 @@ import de.gurkenlabs.litiengine.graphics.TextRenderer;
 import de.gurkenlabs.litiengine.gui.screens.GameScreen;
 import de.gurkenlabs.litiengine.input.Input;
 import javax.imageio.ImageIO;
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -45,7 +46,7 @@ public class Program {
     private static final int ARRIVAL_TRUCK_Y = ROAD_LANE_UPPER_Y + (ROAD_CAR_HEIGHT - ARRIVAL_TRUCK_HEIGHT) / 2;
     private static final float HIRE_DROP_OFF_X = 700f;   // the recruitment van drops the new hire when it passes the gate
     // Pedestrians stroll along the pavement between the wall and the road (much slower than the cars)
-    private static final int PEDESTRIAN_HEIGHT = 62;
+    private static final int PEDESTRIAN_HEIGHT = 44;
     private static final float PEDESTRIAN_SPEED = 26.0f;       // px per second (cars do 132)
     private static final int PEDESTRIAN_LANE_RIGHT_Y = 591;    // feet of someone walking right
     private static final int PEDESTRIAN_LANE_LEFT_Y = 603;     // feet of someone walking left (nearer the road)
@@ -67,15 +68,15 @@ public class Program {
 
     public static class ShelterScreen extends GameScreen {
         private int day = 1;
-        private int score = 1850;
+        private int score = 300;
         private int currencyPoints = 500;
         private int power = 98;
         private int waste = 22;
         private int stackedTrashCount = 0;
-        private int food = 310;
-        private int water = 290;
-        private int medicine = 115;
-        private int materials = 60;
+        private int food = 120;
+        private int water = 120;
+        private int medicine = 60;
+        private int materials = 40;
         private static final int DAY_DURATION_SECONDS = 300;
         // Day cycle: full daylight until 2:00, slowly darkens until full night at 4:00, night until 5:00.
         // After the 5:00 mark the next day starts and the sun slowly rises over its first 45 seconds.
@@ -176,7 +177,51 @@ public class Program {
 
         // ---------- QUARANTINE: arrivals and discharge ----------
         private static final int START_PATIENTS = 3;        // patients on day 1
-        private static final int DAILY_NEW_PATIENTS = 2;    // arriving at the gate every dawn
+        // difficulty: HP lost per tick while a need is unmet (a patient lasts a couple of minutes), supplies used per treatment,
+        // and what the supply truck drops off in the storage room every dawn
+        // The game starts gentle and ramps up over DIFFICULTY_DAYS days: people fall ill more often, lose HP faster while
+        // unattended, treatments cost more, and the truck's surplus shrinks - while more patients arrive each week.
+        private static final int DIFFICULTY_DAYS = 20;
+        private static final float NEED_DECAY_EASY = 0.0065f, NEED_DECAY_HARD = 0.011f;   // HP lost per tick while a need is unmet
+        private static final float LYING_DECAY_FACTOR = 0.6f;
+        private static final int[] BUY_PRICE = {5, 5, 9, 7};      // supply points per unit when ordering at the terminal (B)
+        private static final int BUY_AMOUNT = 20;
+
+        private static float lerpF(float a, float b, float t) { return a + (b - a) * t; }
+        /** 0 on day 1, 1 from day DIFFICULTY_DAYS+1 onwards. */
+        private float difficulty() { return Math.min(1f, Math.max(0f, (day - 1) / (float) DIFFICULTY_DAYS)); }
+        private float needDecay() { return lerpF(NEED_DECAY_EASY, NEED_DECAY_HARD, difficulty()); }
+        private int costFood() { return 3 + Math.round(5 * difficulty()); }                 // 3 -> 8
+        private int costWater() { return costFood(); }
+        private int costMedicine() { return 2 + Math.round(4 * difficulty()); }             // 2 -> 6
+        private int costIntensiveMedicine() { return 4 + Math.round(5 * difficulty()); }    // 4 -> 9
+        private int sicknessBaseMillis() {
+            float grace = day <= 2 ? 1.25f : 1f;          // a gentle first two days
+            return Math.round(lerpF(110000f, 55000f, difficulty()) * grace);
+        }
+        private int newPatientsToday() { return Math.min(4, 2 + (day - 1) / 8); }           // 2, then 3 from day 9, 4 from day 17
+        /** What the truck brings for one item: scaled to how many people there are and what they will use, with a surplus that shrinks. */
+        private int dailyDelivery(int item, int residents) {
+            if (item == 3) return 25 + residents * 2;
+            float d = difficulty();
+            float cycleSeconds = sicknessBaseMillis() / 1000f + 15f + 30f + 15f;   // healthy time + the 0-30 s random + waiting + treatment
+            float illnessesPerDay = DAY_DURATION_SECONDS / cycleSeconds;
+            float share = item == 2 ? 0.43f : 0.333f;                            // medicine also covers intensive care
+            int cost = item == 2 ? costMedicine() : costFood();
+            float generosity = lerpF(2.3f, 1.1f, d);
+            return Math.round(residents * illnessesPerDay * share * cost * generosity) + 20;
+        }
+        /** Does the supply line hold what this need uses up? Doctors will not start on someone they cannot supply. */
+        private boolean suppliesFor(String need) {
+            switch (need) {
+                case "HUNGRY": return food >= costFood();
+                case "THIRSTY": return water >= costWater();
+                case "SICK": return medicine >= costMedicine();
+                default: return true;
+            }
+        }
+        private static final int[] LOW_SUPPLY_LEVEL = {30, 30, 20, 10};
+        private final boolean[] lowSupplyWarned = new boolean[4];
         private static final int QUARANTINE_DAYS = 5;       // days a patient stays before going home
         private static final float GATE_MOUTH_X = 710f;     // where patients line up with the gate (top-left of 26px box)
         private static final float GATE_MOUTH_Y = 440f;     // just inside the grounds
@@ -209,18 +254,18 @@ public class Program {
                 "CLEAN UP", "RECALL PATIENTS", "HIRING STAFF", "STORAGE ROOM", "YOU'RE READY"};
         private static final String[] TUTORIAL_TEXT = {
                 "Welcome, Overseer! Keep your patients alive. After 5 days of quarantine they get to go home. "
-                        + "Walk around with W A S D.",
+                        + "GOAL: survive 20 days or send 30 people home - lose 5 residents and the shelter is closed. Walk around with W A S D.",
                 "Walk up to the door of the 1st or 2nd building and press E to go inside.",
                 "Inside, the UP stairs are on the left and the DOWN stairs on the right (press E on them). "
                         + "Walk to the exit at the bottom of the ground floor and press E to go back outside.",
-                "Uh-oh, a patient fell sick! Doctors head over by themselves, or press 4 to send one right now.",
+                "Uh-oh, a patient fell sick! Doctors head over by themselves. Press 4 to call a doctor to wherever you stand - she checks on anyone needing care near you and any critical patient. Press 4 again to send her back.",
                 "Patients get hungry, thirsty or sick. Press 1 to hand out rations or 2 for medicine. "
-                        + "Your food, water, medicine and materials are in the top bar.",
+                        + "The supply truck unloads into the STORAGE ROOM (3rd building) - take stock out there (A at the terminal) to refill the supply line you use every day.",
                 "Waste piles up. Press 3 to send a guard to building 3: he collects the trash inside and carries it out (costs 10 materials).",
                 "Press 5 to call every patient back to their own room.",
                 "Press H to open the hire menu. Pick a Doctor or a Guard, or press ESC to close it.",
                 "The 3rd building is the storage room. Walk to its door and press E to manage your stock.",
-                "Trucks arrive at dawn with supplies and 2 new patients. Patients that survive 5 days walk out "
+                "Trucks arrive at dawn with supplies and new patients (more of them as the days go on). Patients that survive 5 days walk out "
                         + "the gate. Press - to skip to night. Good luck, Overseer!"};
         private boolean tutorialActive = true;
         private int tutorialStep = 0;
@@ -244,10 +289,10 @@ public class Program {
                 "hot tea", "chess", "dancing", "photography", "baking"};
         private final Random npcRandom = new Random();
         private NavActor talkTarget = null;
-        private long talkClosedMillis = 0L;
         private int talkRow = 0;
         private String talkReply = "";
         private long talkLastKeyMillis = 0L;
+        private final java.util.Set<Integer> talkKeysDown = new java.util.HashSet<>();
 
         /** Every resident and staff member gets a unique name from the pool of 50 the first time it is needed. */
         private synchronized String nameOf(NavActor a) {
@@ -256,6 +301,7 @@ public class Program {
                 for (PatientData x : patients) used.add(x.name);
                 for (DoctorData x : doctors) used.add(x.name);
                 for (GuardData x : guards) used.add(x.name);
+                for (ReceptionistData x : receptionists) used.add(x.name);
                 List<String> free = new ArrayList<>();
                 for (String n : NPC_NAMES) if (!used.contains(n)) free.add(n);
                 if (!free.isEmpty()) {
@@ -281,11 +327,12 @@ public class Program {
             nameOf(p);
             likesOf(p);
             p.restless = p.rand.nextDouble() < 0.30;
+            if (p.waitingFor == null || p.waitingFor.isEmpty()) p.waitingFor = WAITING_FOR[npcRandom.nextInt(WAITING_FOR.length)];
             p.nextEscapeMillis = System.currentTimeMillis() + 45_000L + p.rand.nextInt(60_000);
         }
 
         private String roleOf(NavActor a) {
-            return a instanceof PatientData ? "Resident" : a instanceof DoctorData ? "Doctor" : "Guard";
+            return a instanceof PatientData ? "Resident" : a instanceof DoctorData ? "Doctor" : a instanceof ReceptionistData ? "Receptionist" : "Guard";
         }
 
         private String moodOf(PatientData p) {
@@ -313,7 +360,7 @@ public class Program {
             if (a instanceof GuardData && ((GuardData) a).inStorage) return false;
             if (insideBuilding == null) return !a.isInside;
             if (isStorageRoom()) return false;
-            return a.isInside && a.floor == currentFloor;
+            return a.isInside && a.floor == currentFloor && a.ward == currentWard();
         }
 
         /** The closest resident / staff member within talking distance of the overseer, or null. */
@@ -321,15 +368,16 @@ public class Program {
             if (pauseMenuOpen || isStorageRoom()) return null;
             double cx = overseerX + PLAYER_WIDTH / 2.0, cy = overseerY + PLAYER_HEIGHT / 2.0;
             NavActor best = null;
-            double bestDist = 38.0;
+            double bestDist = Double.MAX_VALUE;
             List<NavActor> all = new ArrayList<>();
             all.addAll(patients);
             all.addAll(doctors);
             all.addAll(guards);
+            all.addAll(receptionists);
             for (NavActor a : all) {
                 if (!talkableNow(a)) continue;
                 double d = Math.hypot(a.posX + PLAYER_WIDTH / 2.0 - cx, a.currentY + PLAYER_HEIGHT / 2.0 - cy);
-                if (d < bestDist) {
+                if (d < (a instanceof ReceptionistData ? 58.0 : 34.0) && d < bestDist) {
                     bestDist = d;
                     best = a;
                 }
@@ -340,6 +388,7 @@ public class Program {
         private void openTalk(NavActor a) {
             talkTarget = a;
             talkRow = 0;
+            if (a instanceof PatientData) { dayChats++; checkDailyGoals(); }
             if (a instanceof PatientData) ensurePatientTraits((PatientData) a);
             nameOf(a);
             likesOf(a);
@@ -347,14 +396,18 @@ public class Program {
                     ? pick("\"Oh, hello, Overseer.\"", "\"Hi! Did you need something?\"", "\"Hey. Nice to see a friendly face.\"")
                     : a instanceof DoctorData
                     ? pick("\"Overseer. Everything alright?\"", "\"Good to see you. How can I help?\"")
+                    : a instanceof ReceptionistData
+                    ? pick("\"Welcome, Overseer. Need anything from the front desk?\"", "\"Front desk here. How can I help?\"")
                     : pick("\"Evening, Overseer. All quiet.\"", "\"Overseer. Anything you need?\"");
             talkLastKeyMillis = System.currentTimeMillis();
+            talkKeysDown.clear();
+            talkKeysDown.add(KeyEvent.VK_E);     // the E that opened this must be released before it can confirm anything
         }
 
         private void closeTalk() {
             talkTarget = null;
             talkReply = "";
-            talkClosedMillis = System.currentTimeMillis();   // stops the same key press from re-opening the chat
+            talkKeysDown.clear();
         }
 
         private List<String> talkOptions() {
@@ -363,14 +416,29 @@ public class Program {
             o.add("What do you like?");
             o.add("Chat about " + likesOf(talkTarget));
             if (talkTarget instanceof PatientData && ((PatientData) talkTarget).escaping) o.add("Ask them to go back inside");
+            if (talkTarget instanceof GuardData) {
+                GuardData gd = (GuardData) talkTarget;
+                o.add(gd.duty == 1 ? "Tell them to stop mopping" : "Ask them to mop the yard");
+                o.add(gd.duty == 2 ? "Tell them to stop sweeping" : "Ask them to sweep the leaves");
+            }
+            if (talkTarget instanceof PatientData) {
+                o.add("Ask about their story");
+                if (((PatientData) talkTarget).chatCount > 0) o.add("Ask what they've noticed");
+            }
+            if (talkTarget instanceof ReceptionistData) o.add("Ask for a floor report");
             o.add("Goodbye");
             return o;
         }
 
         private void talkMenuKey(int keyCode) {
             if (talkTarget == null) return;
+            if (keyCode == KeyEvent.VK_Q) {
+                closeTalk();
+                return;
+            }
+            if (!talkKeysDown.add(keyCode)) return;      // held key / auto-repeat: only the first press counts
             long now = System.currentTimeMillis();
-            if (now - talkLastKeyMillis < 110) return;
+            if (now - talkLastKeyMillis < 80) return;
             talkLastKeyMillis = now;
             int rows = talkOptions().size();
             switch (keyCode) {
@@ -383,9 +451,7 @@ public class Program {
                     talkRow = (talkRow + 1) % rows;
                     break;
                 case KeyEvent.VK_E:
-                    // One E press = one selection. Held/repeating E (including the press that opened the chat) is ignored
-                    // until the key is released, otherwise "Goodbye" closes and the repeat re-opens the dialogue.
-                    if (interactionKeyDown) break;
+                    // Mark E as held so the repeat after "Goodbye" can't re-open the dialogue until the key is released
                     interactionKeyDown = true;
                     talkSelect();
                     break;
@@ -409,6 +475,16 @@ public class Program {
                 talkReply = likesLine(t);
             } else if (choice.startsWith("Chat about")) {
                 talkReply = chatLine(t);
+            } else if ((choice.equals("Ask them to mop the yard") || choice.equals("Tell them to stop mopping")) && t instanceof GuardData) {
+                talkReply = setGuardDuty((GuardData) t, choice.startsWith("Ask") ? 1 : 0);
+            } else if ((choice.equals("Ask them to sweep the leaves") || choice.equals("Tell them to stop sweeping")) && t instanceof GuardData) {
+                talkReply = setGuardDuty((GuardData) t, choice.startsWith("Ask") ? 2 : 0);
+            } else if (choice.equals("Ask about their story") && t instanceof PatientData) {
+                talkReply = storyLine((PatientData) t);
+            } else if (choice.equals("Ask what they've noticed") && t instanceof PatientData) {
+                talkReply = hintLine((PatientData) t);
+            } else if (choice.equals("Ask for a floor report")) {
+                talkReply = "\"" + floorReportText() + "\"";
             } else if (choice.equals("Ask them to go back inside") && t instanceof PatientData) {
                 PatientData p = (PatientData) t;
                 p.escaping = false;
@@ -429,6 +505,9 @@ public class Program {
         }
 
         private String feelingLine(NavActor a) {
+            if (a instanceof ReceptionistData) {
+                return pick("\"Busy at the desk, but I can't complain. Ask me for a floor report anytime.\"", "\"All calm up here. I keep an eye on everyone who walks past.\"");
+            }
             if (a instanceof DoctorData) {
                 int needCare = 0;
                 for (PatientData p : patients) if (!p.need.equals("HEALTHY")) needCare++;
@@ -465,6 +544,7 @@ public class Program {
                 return pick("\"I love " + l + ". It makes the days here feel shorter.\"",
                         "\"" + Character.toUpperCase(l.charAt(0)) + l.substring(1) + ". It reminds me of home.\"");
             }
+            if (a instanceof ReceptionistData) return "\"Between calls? " + Character.toUpperCase(l.charAt(0)) + l.substring(1) + ". It helps with the quiet hours.\"";
             if (a instanceof DoctorData) return "\"When I'm off shift? " + Character.toUpperCase(l.charAt(0)) + l.substring(1) + ", definitely.\"";
             return "\"" + Character.toUpperCase(l.charAt(0)) + l.substring(1) + " keeps me sharp between rounds.\"";
         }
@@ -478,79 +558,856 @@ public class Program {
             long now = System.currentTimeMillis();
             if (now < p.chatCooldownUntil) return "\"I'd love to keep chatting about " + l + ", but I'm a little tired right now.\"";
             p.chatCooldownUntil = now + 45_000L;
+            p.chatCount++;
+            String trust = p.chatCount == 1 ? "  They seem to trust you now - ask what they've noticed." : "";
             if (p.nextEscapeMillis < now + 60_000L) p.nextEscapeMillis = now + 60_000L + p.rand.nextInt(30_000);   // calmer for a while
-            if (p.hp >= 100f) return "\"You talk about " + l + " for a while. " + nameOf(p) + " beams, in great spirits already!\"";
+            if (p.hp >= 100f) return "\"You talk about " + l + " for a while. " + nameOf(p) + " beams, in great spirits already!\"" + trust;
             p.hp = Math.min(100f, p.hp + 5f);
             score += 5;
-            return "You talk about " + l + " for a while. " + nameOf(p) + " smiles and looks a little better.  (+5 HP)";
+            return "You talk about " + l + " for a while. " + nameOf(p) + " smiles and looks a little better.  (+5 HP)" + trust;
         }
 
+        // Head portrait for the dialogue box: the top of the character's idle sprite, cropped once and cached
+        private final java.util.Map<BufferedImage, BufferedImage> portraitCache = new java.util.IdentityHashMap<>();
+
+        private BufferedImage portraitFor(NavActor a) {
+            BufferedImage[] frames = a instanceof DoctorData ? doctorIdleDown
+                    : a instanceof GuardData ? guardIdleDown
+                    : a instanceof ReceptionistData ? receptionistFrames
+                    : ((PatientData) a).isFemale ? femalePatientIdleDown : malePatientIdleDown;
+            if (frames == null || frames.length == 0 || frames[0] == null) return null;
+            BufferedImage frame = frames[0];
+            synchronized (portraitCache) {
+                BufferedImage cached = portraitCache.get(frame);
+                if (cached != null) return cached;
+                int minX = frame.getWidth(), minY = frame.getHeight(), maxX = -1, maxY = -1;
+                for (int yy = 0; yy < frame.getHeight(); yy++) {
+                    for (int xx = 0; xx < frame.getWidth(); xx++) {
+                        if ((frame.getRGB(xx, yy) >>> 24) > 40) {
+                            minX = Math.min(minX, xx); maxX = Math.max(maxX, xx);
+                            minY = Math.min(minY, yy); maxY = Math.max(maxY, yy);
+                        }
+                    }
+                }
+                if (maxX < 0) return null;
+                int h = Math.max(8, (int) Math.round((maxY - minY + 1) * 0.50));   // head and shoulders
+                int w = maxX - minX + 1;
+                int side = Math.max(w, h);                                          // square crop, centred
+                int cx = (minX + maxX) / 2;
+                int x0 = Math.max(0, Math.min(frame.getWidth() - side, cx - side / 2));
+                BufferedImage out = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D og = out.createGraphics();
+                og.drawImage(frame, 0, 0, side, h, x0, minY, x0 + side, minY + h, null);
+                og.dispose();
+                portraitCache.put(frame, out);
+                return out;
+            }
+        }
+
+        /** Genshin-style dialogue: a slim see-through bar at the bottom with the speaker's head on the left. */
         private void renderTalkPanel(Graphics2D g) {
             NavActor t = talkTarget;
             if (t == null) return;
             List<String> opts = talkOptions();
-            int panelW = 780, rowH = 30;
-            int bodyH = 96;
-            int panelH = 64 + bodyH + opts.size() * rowH + 40;
-            int px = (WORLD_WIDTH - panelW) / 2, py = WORLD_HEIGHT - panelH - 18;
-            g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 246), px, py + panelH, new Color(20, 36, 49, 244)));
-            g.fillRoundRect(px, py, panelW, panelH, 16, 16);
-            g.setColor(new Color(104, 148, 159, 190));
-            g.drawRoundRect(px, py, panelW, panelH, 16, 16);
-            g.setColor(new Color(244, 153, 75));
-            g.fillRoundRect(px, py, panelW, 4, 8, 8);
+            int boxW = 600, boxH = 112;
+            int bx = (WORLD_WIDTH - boxW) / 2 - 90, by = WORLD_HEIGHT - boxH - 22;
 
-            g.setFont(new Font("SansSerif", Font.BOLD, 20));
-            g.setColor(new Color(244, 244, 236));
+            // bar: dark glass, fading out toward the sides
+            g.setPaint(new java.awt.LinearGradientPaint(bx, 0, bx + boxW, 0, new float[]{0f, 0.5f, 1f},
+                    new Color[]{new Color(10, 16, 26, 70), new Color(10, 16, 26, 160), new Color(10, 16, 26, 70)}));
+            g.fillRoundRect(bx, by, boxW, boxH, 14, 14);
+            g.setColor(new Color(236, 214, 160, 110));
+            g.drawLine(bx + 16, by, bx + boxW - 16, by);
+            g.drawLine(bx + 16, by + boxH, bx + boxW - 16, by + boxH);
+
+            // portrait
+            int pS = 84, pX = bx + 16, pY = by + (boxH - pS) / 2;
+            g.setColor(new Color(10, 16, 26, 150));
+            g.fillRoundRect(pX, pY, pS, pS, 12, 12);
+            BufferedImage face = portraitFor(t);
+            if (face != null) {
+                java.awt.Shape oldClip = g.getClip();
+                g.setClip(new java.awt.geom.RoundRectangle2D.Float(pX, pY, pS, pS, 12, 12));
+                Object oldHint = g.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+                g.drawImage(face, pX + 2, pY + 2, pS - 4, pS - 4, null);
+                if (oldHint != null) g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, oldHint);
+                g.setClip(oldClip);
+            } else {
+                g.setFont(new Font("SansSerif", Font.BOLD, 36));
+                g.setColor(new Color(236, 214, 160));
+                String initial = nameOf(t).substring(0, 1);
+                g.drawString(initial, pX + (pS - g.getFontMetrics().stringWidth(initial)) / 2, pY + pS / 2 + 13);
+            }
+            g.setColor(new Color(236, 214, 160, 190));
+            g.drawRoundRect(pX, pY, pS, pS, 12, 12);
+
+            // name + mood
+            int tx = pX + pS + 18;
+            g.setFont(new Font("SansSerif", Font.BOLD, 16));
+            g.setColor(new Color(255, 225, 150));
             String title = nameOf(t);
-            g.drawString(title, px + 24, py + 38);
+            g.drawString(title, tx, by + 26);
             int tw = g.getFontMetrics().stringWidth(title);
-            g.setFont(new Font("SansSerif", Font.PLAIN, 12));
-            g.setColor(new Color(163, 188, 196));
+            g.setFont(new Font("SansSerif", Font.PLAIN, 11));
             String sub = roleOf(t);
-            Color moodColor = new Color(163, 188, 196);
+            Color moodColor = new Color(190, 205, 212);
             if (t instanceof PatientData) {
                 PatientData p = (PatientData) t;
-                sub += "  ·  feeling " + moodOf(p).toLowerCase() + "  ·  HP " + Math.round(Math.max(0, p.hp));
-                moodColor = p.hp > 50 ? new Color(132, 214, 165) : p.hp > 25 ? new Color(245, 200, 112) : new Color(240, 130, 110);
+                sub += "  ·  " + moodOf(p).toLowerCase() + "  ·  HP " + Math.round(Math.max(0, p.hp));
+                moodColor = p.hp > 50 ? new Color(150, 225, 175) : p.hp > 25 ? new Color(250, 210, 125) : new Color(245, 140, 120);
             }
             g.setColor(moodColor);
-            g.drawString(sub, px + 24 + tw + 14, py + 38);
+            g.drawString(sub, tx + tw + 10, by + 26);
 
-            Font bodyFont = new Font("SansSerif", Font.PLAIN, 15);
-            g.setColor(new Color(236, 241, 238));
-            int ly = py + 66;
-            for (String line : wrapText(g, talkReply, panelW - 48, bodyFont)) {
+            // speech (at most 3 lines)
+            Font bodyFont = new Font("SansSerif", Font.PLAIN, 13);
+            int textW = boxW - (pS + 16 + 18) - 20;
+            g.setFont(bodyFont);
+            g.setColor(new Color(244, 244, 238));
+            int ly = by + 34;
+            int lines = 0;
+            for (String line : wrapText(g, talkReply, textW, bodyFont)) {
+                if (lines++ >= 3) break;
                 g.setFont(bodyFont);
-                g.drawString(line, px + 24, ly + 14);
-                ly += 21;
-                if (ly > py + 64 + bodyH) break;
+                g.drawString(line, tx, ly + 14);
+                ly += 19;
             }
-            int oy = py + 64 + bodyH;
+
+            // choices: small pills stacked on the right of the bar
+            int pillW = 236, pillH = 28, gap = 6;
+            int ox = bx + boxW + 18;
+            int oy = by + boxH - (opts.size() * (pillH + gap) - gap);
             for (int i = 0; i < opts.size(); i++) {
                 boolean sel = i == talkRow;
-                int ry = oy + i * rowH;
-                g.setColor(sel ? new Color(36, 58, 70, 235) : new Color(24, 40, 52, 170));
-                g.fillRoundRect(px + 16, ry, panelW - 32, rowH - 4, 8, 8);
-                if (sel) {
-                    g.setColor(new Color(244, 153, 75));
-                    g.drawRoundRect(px + 16, ry, panelW - 32, rowH - 4, 8, 8);
+                int ry = oy + i * (pillH + gap);
+                g.setColor(sel ? new Color(255, 240, 205, 215) : new Color(10, 16, 26, 135));
+                g.fillRoundRect(ox, ry, pillW, pillH, 16, 16);
+                g.setColor(sel ? new Color(255, 255, 255, 230) : new Color(236, 214, 160, 90));
+                g.drawRoundRect(ox, ry, pillW, pillH, 16, 16);
+                g.setFont(new Font("SansSerif", Font.BOLD, 12));
+                g.setColor(sel ? new Color(40, 34, 24) : new Color(226, 232, 232));
+                drawFittedString(g, opts.get(i), ox + 14, ry + 18, pillW - 28, new Font("SansSerif", Font.BOLD, 12));
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setColor(new Color(236, 214, 160, 210));
+            g.drawString("W/S  SELECT    E  CONFIRM    Q  LEAVE", ox, oy - 8);
+        }
+
+        // ---------- TWO SEPARATE WARDS ----------
+        private BufferedImage interiorBg2Image, interiorUpperBg2Image;   // optional own art for ward 2 (interior_map_2.png / interior_map_upper_2.png)
+
+        /** 0 = PATIENT WARD 1, 1 = PATIENT WARD 2 (whichever ward building the overseer is standing in). */
+        private int currentWard() {
+            return insideBuilding != null && insideBuilding.equals(buildingNames[1]) ? 1 : 0;
+        }
+
+        // ---------- CANTEEN (on every floor of both wards) ----------
+        private static final Rectangle CANTEEN_COUNTER = new Rectangle(800, 576, 200, 30);
+        private static final Rectangle CANTEEN_SOLID = new Rectangle(798, 512, 204, 94);    // sign + kitchen unit + counter: nobody walks onto it
+        private static final float[][] CANTEEN_SPOTS = {{774f, 636f}, {800f, 636f}, {844f, 636f}, {870f, 636f},
+                {914f, 636f}, {940f, 636f}, {984f, 636f}, {1010f, 636f}};   // two seats per table
+        private static final int[] CANTEEN_TABLE_X = {772, 842, 912, 982};
+        private static final int CANTEEN_TABLE_Y = 666;
+        private static final int MEAL_FOOD = 3, MEAL_WATER = 2;        // what a meal at the canteen uses up
+        private static final long CANTEEN_EAT_MILLIS = 5500L;
+
+        private boolean canteenSpotTaken(int ward, int floor, int spot, PatientData except) {
+            for (PatientData o : patients) {
+                if (o != except && o.canteenState != 0 && o.ward == ward && o.canteenFloor == floor && o.canteenSpot == spot) return true;
+            }
+            return false;
+        }
+
+        private boolean startCanteen(PatientData p, boolean meal, long now) {
+            int floor = p.isInside ? p.floor : 1;
+            for (int i = 0; i < CANTEEN_SPOTS.length; i++) {
+                if (canteenSpotTaken(p.ward, floor, i, p)) continue;
+                p.canteenState = 1;
+                p.canteenSpot = i;
+                p.canteenFloor = floor;
+                p.canteenX = CANTEEN_SPOTS[i][0];
+                p.canteenY = CANTEEN_SPOTS[i][1];
+                p.canteenMeal = meal;
+                p.canteenStartMillis = now;
+                return true;
+            }
+            return false;
+        }
+
+        private void endCanteen(PatientData p, long now, long cooldownMillis) {
+            p.canteenState = 0;
+            p.canteenSpot = -1;
+            p.roamTimer = now;
+            p.nextCanteenMillis = now + cooldownMillis;
+        }
+
+        private static class FloatText {
+            String text;
+            float x, y;
+            long born;
+            int ward, floor;
+            Color color;
+        }
+        private final List<FloatText> floatTexts = new CopyOnWriteArrayList<>();
+
+        private void addFloat(PatientData p, String text, Color color) {
+            long now = System.currentTimeMillis();
+            floatTexts.removeIf(ft -> now - ft.born > 1800L);
+            FloatText ft = new FloatText();
+            ft.text = text;
+            ft.x = p.canteenX + PLAYER_WIDTH / 2f;
+            ft.y = p.canteenY - 30f;
+            ft.born = now;
+            ft.ward = p.ward;
+            ft.floor = p.canteenFloor;
+            ft.color = color;
+            floatTexts.add(ft);
+        }
+
+        private void renderFloatTexts(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            for (FloatText ft : floatTexts) {
+                long age = now - ft.born;
+                if (age > 1800L) continue;
+                if (ft.ward != currentWard() || ft.floor != currentFloor) continue;
+                float k = age / 1800f;
+                int x = Math.round(ft.x) - g.getFontMetrics().stringWidth(ft.text) / 2;
+                int y = Math.round(ft.y - 22 * k);
+                int alpha = Math.max(0, Math.min(255, Math.round(255 * (1 - k))));
+                g.setColor(new Color(0, 0, 0, alpha / 2));
+                g.drawString(ft.text, x + 1, y + 1);
+                g.setColor(new Color(ft.color.getRed(), ft.color.getGreen(), ft.color.getBlue(), alpha));
+                g.drawString(ft.text, x, y);
+            }
+        }
+
+        /** A meal at the canteen uses up food AND water from the supply line. */
+        private void finishMeal(PatientData p, long now) {
+            int f, w;
+            if (p.canteenMeal) {                       // just a meal with friends
+                f = MEAL_FOOD;
+                w = MEAL_WATER;
+                p.hp = Math.min(100f, p.hp + 2f);
+            } else if (p.need.equals("HUNGRY")) {
+                f = costFood();
+                w = MEAL_WATER;
+            } else {
+                f = MEAL_FOOD;
+                w = costWater();
+            }
+            f = Math.min(f, Math.max(0, food));
+            w = Math.min(w, Math.max(0, water));
+            food -= f;
+            water -= w;
+            addFloat(p, "-" + f + " FOOD   -" + w + " WATER", new Color(244, 200, 130));
+            if (p.canteenMeal) {
+                endCanteen(p, now, 60_000L + p.rand.nextInt(60_000));
+                return;
+            }
+            String need = p.need;
+            p.need = "HEALTHY";
+            p.hp = Math.min(100f, p.hp + 25f);
+            p.needTimer = now;
+            score += 10;
+            currentEvent = nameOf(p) + (need.equals("HUNGRY") ? " ate" : " had a drink") + " at the canteen.  (-" + f + " food, -" + w + " water, +10)";
+            endCanteen(p, now, 5000L);
+        }
+
+        /** Hungry / thirsty residents walk to the canteen of their ward and help themselves; healthy ones sometimes drop by. */
+        private boolean updateCanteen(PatientData p, long nowMs) {
+            if (p.canteenState == 0) {
+                boolean hungry = p.need.equals("HUNGRY") || p.need.equals("THIRSTY");
+                if (!hungry || p.orderedToRoom || p.hp < REST_HP_LOW || nowMs < p.nextCanteenMillis
+                        || !suppliesFor(p.need) || isTargetedByOtherDoctor(p, null)) return false;
+                return startCanteen(p, false, nowMs);
+            }
+            boolean needOk = p.need.equals("HUNGRY") || p.need.equals("THIRSTY");
+            boolean bad = p.orderedToRoom || p.escaping || p.escorted || p.hp < REST_HP_LOW
+                    || (p.canteenMeal ? (!p.need.equals("HEALTHY") || food < 8 || water < 6) : (!needOk || !suppliesFor(p.need)))
+                    || (p.canteenState == 1 && nowMs - p.canteenStartMillis > 60_000L);
+            if (bad) {
+                endCanteen(p, nowMs, 15_000L);
+                return false;
+            }
+            if (p.canteenState == 1) {
+                if (travelTo(p, true, p.canteenFloor, p.canteenX, p.canteenY, 1.4f)) {
+                    p.canteenState = 2;
+                    p.eatUntilMillis = nowMs + CANTEEN_EAT_MILLIS;
                 }
-                g.setFont(new Font("SansSerif", Font.BOLD, 13));
-                g.setColor(sel ? new Color(255, 240, 214) : new Color(204, 220, 224));
-                g.drawString((sel ? "▶  " : "    ") + opts.get(i), px + 28, ry + 18);
+                return true;
+            }
+            p.facing = FACE_DOWN;
+            if (nowMs >= p.eatUntilMillis) finishMeal(p, nowMs);
+            return true;
+        }
+
+        private static final Color PX_OUTLINE = new Color(9, 14, 20);
+
+        /** A flat pixel-art box with a 1px dark outline, like the furniture in the ward art. */
+        private void pxBox(Graphics2D g, int x, int y, int w, int h, Color fill) {
+            g.setColor(PX_OUTLINE);
+            g.fillRect(x - 1, y - 1, w + 2, h + 2);
+            g.setColor(fill);
+            g.fillRect(x, y, w, h);
+        }
+
+        private void renderCanteen(Graphics2D g) {
+            int ward = currentWard();
+            Color accent = ward == 0 ? new Color(236, 170, 60) : new Color(80, 190, 170);
+            Rectangle c = CANTEEN_COUNTER;
+            int serverCx = c.x + 120;
+
+            // painted queue line on the floor, like the corridor markings
+            g.setColor(new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 110));
+            for (int x = c.x; x < c.x + c.width; x += 12) g.fillRect(x, c.y + c.height + 12, 7, 2);
+            g.setColor(new Color(0, 0, 0, 55));
+            g.fillRect(c.x + 2, c.y + c.height, c.width, 4);
+
+            // wall sign: dark plate with a hazard strip, same look as the UP / DOWN signs
+            int sx = c.x, sy = c.y - 62, sw = c.width;
+            pxBox(g, sx, sy, sw, 20, new Color(22, 33, 45));
+            for (int x = sx; x < sx + sw; x += 8) {
+                g.setColor(((x - sx) / 8) % 2 == 0 ? new Color(232, 186, 50) : new Color(20, 24, 28));
+                g.fillRect(x, sy, Math.min(8, sx + sw - x), 4);
+            }
+            g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 13));
+            boolean stocked = food >= costFood() && water >= costWater();
+            String sign = !stocked ? "NO SUPPLIES" : ward == 0 ? "CANTEEN  A" : "CANTEEN  B";
+            g.setColor(new Color(150, 182, 206));
+            g.drawString(sign, sx + (sw - g.getFontMetrics().stringWidth(sign)) / 2, sy + 17);
+            g.setColor(stocked ? accent : new Color(225, 80, 70));
+            g.fillRect(sx + sw - 14, sy + 9, 6, 6);                                   // status lamp
+
+            // kitchen unit behind the server
+            int bx = c.x, by = c.y - 40, bw = c.width;
+            pxBox(g, bx, by, bw, 30, new Color(44, 60, 74));
+            g.setColor(new Color(30, 42, 54));
+            g.fillRect(bx, by + 18, bw, 12);
+            for (int x = bx + 40; x < bx + bw; x += 40) g.fillRect(x, by + 18, 1, 12);
+            g.setColor(new Color(110, 134, 150));
+            g.fillRect(bx, by + 16, bw, 2);
+            Color[] pots = {new Color(150, 92, 58), new Color(98, 138, 82), new Color(170, 140, 70), new Color(120, 150, 170)};
+            for (int i = 0; i < 6; i++) {
+                int px = bx + 14 + i * 32;
+                if (Math.abs(px + 9 - serverCx) < 28) continue;                        // the server stands here
+                g.setColor(PX_OUTLINE);
+                g.fillRect(px - 1, by + 6, 20, 11);
+                g.setColor(pots[i % pots.length]);
+                g.fillRect(px, by + 7, 18, 9);
+                g.setColor(new Color(255, 255, 255, 70));
+                g.fillRect(px + 2, by + 8, 6, 2);
+            }
+
+            // the server (a nurse in canteen colours), partly hidden by the counter
+            BufferedImage[] sf = ward == 0 ? serverFramesA : serverFramesB;
+            if (sf == null) sf = doctorIdleDown;
+            if (sf != null && sf.length > 0) {
+                BufferedImage frame = sf[(int) ((System.nanoTime() / 450_000_000L) % sf.length)];
+                int h = 56;
+                int w = Math.max(1, (int) Math.round(h * frame.getWidth() / (double) frame.getHeight()));
+                g.drawImage(frame, serverCx - w / 2, c.y + 16 - h, w, h, null);
+            }
+
+            // serving counter
+            pxBox(g, c.x, c.y, c.width, c.height, new Color(38, 52, 66));
+            g.setColor(new Color(166, 188, 202));
+            g.fillRect(c.x, c.y, c.width, 8);
+            g.setColor(new Color(214, 230, 240));
+            g.fillRect(c.x, c.y, c.width, 2);
+            g.setColor(new Color(96, 118, 134));
+            g.fillRect(c.x, c.y + 8, c.width, 2);
+            g.setColor(new Color(24, 34, 44));
+            for (int x = c.x + 50; x < c.x + c.width; x += 50) g.fillRect(x, c.y + 10, 1, c.height - 10);
+            g.setColor(new Color(accent.getRed() / 2, accent.getGreen() / 2, accent.getBlue() / 2));
+            g.fillRect(c.x + 2, c.y + c.height - 5, c.width - 4, 2);
+            Color[] food = {new Color(186, 104, 62), new Color(112, 154, 90), new Color(200, 164, 74), new Color(150, 110, 90)};
+            for (int i = 0; i < 5; i++) {                                              // trays of food
+                int tx = c.x + 12 + i * 38;
+                g.setColor(new Color(120, 140, 154));
+                g.fillRect(tx, c.y - 4, 26, 5);
+                g.setColor(food[i % food.length]);
+                g.fillRect(tx + 3, c.y - 8, 20, 5);
+                g.setColor(new Color(255, 255, 255, 60));
+                g.fillRect(tx + 3, c.y - 8, 20, 1);
+            }
+            g.setColor(new Color(170, 210, 230, 34));                                  // sneeze guard
+            g.fillRect(c.x + 4, c.y - 24, c.width - 8, 16);
+            g.setColor(new Color(200, 230, 245, 110));
+            g.fillRect(c.x + 4, c.y - 24, c.width - 8, 1);
+
+            // chairs: a backrest and a seat for each place at the tables
+            for (float[] spot : CANTEEN_SPOTS) {
+                int cx = (int) spot[0] + PLAYER_WIDTH / 2;
+                int top = CANTEEN_TABLE_Y - 36;
+                pxBox(g, cx - 12, top, 24, 22, new Color(52, 70, 86));
+                g.setColor(new Color(110, 134, 150));
+                g.fillRect(cx - 12, top, 24, 2);
+                pxBox(g, cx - 10, CANTEEN_TABLE_Y - 14, 20, 9, new Color(70, 92, 108));
+                g.setColor(new Color(120, 146, 162));
+                g.fillRect(cx - 10, CANTEEN_TABLE_Y - 14, 20, 2);
+            }
+        }
+
+        /** Tables, trays and the seated residents' name tags: drawn after the people so the tables hide their legs. */
+        private void renderCanteenFront(Graphics2D g) {
+            int ward = currentWard();
+            for (int tx : CANTEEN_TABLE_X) {
+                int ty = CANTEEN_TABLE_Y;
+                pxBox(g, tx, ty, 56, 20, new Color(88, 108, 124));
+                g.setColor(new Color(150, 174, 190));
+                g.fillRect(tx, ty, 56, 4);
+                g.setColor(new Color(60, 78, 92));
+                g.fillRect(tx, ty + 16, 56, 4);
+                g.setColor(PX_OUTLINE);
+                g.fillRect(tx + 4, ty + 21, 4, 6);
+                g.fillRect(tx + 48, ty + 21, 4, 6);
+            }
+            long now = System.currentTimeMillis();
+            for (PatientData p : patients) {
+                if (p.canteenState != 2 || !p.isInside || p.floor != currentFloor || p.ward != ward) continue;
+                int cx = (int) p.canteenX + PLAYER_WIDTH / 2;
+                g.setColor(new Color(214, 224, 230));                                  // tray in front of them
+                g.fillRect(cx - 6, CANTEEN_TABLE_Y + 5, 12, 4);
+                g.setColor(new Color(186, 104, 62));
+                g.fillRect(cx - 3, CANTEEN_TABLE_Y + 6, 6, 2);
+                g.setColor(new Color(230, 240, 245, 130));
+                int steam = (int) ((now / 200) % 4);
+                g.fillRect(cx - 2, CANTEEN_TABLE_Y + 2 - steam, 1, 2);
+                g.fillRect(cx + 2, CANTEEN_TABLE_Y + 1 - steam, 1, 2);
+                drawPatientTag(g, (int) p.posX, (int) p.currentY + 6, nameOf(p), p.need, p);
+            }
+        }
+
+        // ---------- GUARD CLEANING DUTY (asked for in conversation) ----------
+        private boolean targetedByOtherGuard(Object target, GuardData self) {
+            for (GuardData o : guards) if (o != self && o.cleanTarget == target) return true;
+            return false;
+        }
+
+        private void pickCleanJob(GuardData g) {
+            Object best = null;
+            double bestDist = Double.MAX_VALUE;
+            if (g.duty == 1) {
+                for (Puddle p : puddles) {
+                    if (targetedByOtherGuard(p, g)) continue;
+                    double d = Math.hypot(p.x - 13 - g.posX, p.y - 26 - g.currentY);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = p;
+                    }
+                }
+            } else {
+                for (LeafPile lp : leafPiles) {
+                    if (targetedByOtherGuard(lp, g)) continue;
+                    double d = Math.hypot(lp.x - 13 - g.posX, lp.y - 26 - g.currentY);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = lp;
+                    }
+                }
+            }
+            if (best == null) return;
+            g.cleanTarget = best;
+            g.cleanStartMillis = 0L;
+            g.taskState = g.duty == 1 ? 8 : 9;
+            g.roamPicked = false;
+            resetNav(g.nav);
+        }
+
+        private String setGuardDuty(GuardData g, int duty) {
+            g.duty = duty;
+            if (g.taskState == 8 || g.taskState == 9) {
+                if (duty == 0 || (g.taskState == 8) != (duty == 1)) {
+                    g.taskState = 0;
+                    g.cleanTarget = null;
+                    g.cleanStartMillis = 0L;
+                    g.roamPicked = false;
+                    resetNav(g.nav);
+                }
+            }
+            if (duty == 0) return "\"Alright, back to my usual patrol.\"";
+            int n = duty == 1 ? puddles.size() : leafPiles.size();
+            String left = n > 0 ? "  (" + n + (duty == 1 ? " puddle" : " leaf pile") + (n == 1 ? "" : "s") + " to do right now)"
+                    : "  (nothing to " + (duty == 1 ? "mop" : "sweep") + " right now - I'll start as soon as there is)";
+            addNotice(nameOf(g) + " is on " + (duty == 1 ? "mop" : "broom") + " duty.", new Color(132, 207, 228));
+            return (duty == 1
+                    ? pick("\"Understood. I'll keep the yard mopped.\"", "\"Mop duty, got it. Nothing stays wet on my watch.\"")
+                    : pick("\"Understood. I'll keep the leaves swept up.\"", "\"Broom duty, got it. The yard will be spotless.\"")) + left;
+        }
+
+        /** If the overseer ends up inside furniture (e.g. an old save from before a wall was added), step out to the nearest free spot. */
+        private void unstickOverseer() {
+            if (canMoveTo(overseerX, overseerY)) return;          // (works in the yard too, e.g. a save made before a wall was fixed)
+            for (int r = 4; r <= 260; r += 4) {
+                for (int dx = -r; dx <= r; dx += 4) {
+                    for (int dy = -r; dy <= r; dy += 4) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;
+                        if (canMoveTo(overseerX + dx, overseerY + dy)) {
+                            overseerX += dx;
+                            overseerY += dy;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- RUN GOAL, MEMORIAL + END SCREEN ----------
+        private static final int WIN_DAYS = 20;          // goal 1: keep the shelter running this many days...
+        private static final int WIN_DISCHARGED = 30;    // goal 2: ...or send this many residents home healthy
+        private static final int LOSE_DEATHS = 5;        // lose this many residents and the shelter is closed down
+        private static final int LOSE_SCORE = 0;         // ...or let the score fall below this
+        private static final String[] WAITING_FOR = {"daughter", "little brother", "dog", "grandmother", "partner",
+                "best friend", "parents", "cat", "twin sister", "neighbours"};
+
+        private static class Memorial {
+            String name;
+            int day;
+            String cause;
+        }
+        private final List<Memorial> memorial = new ArrayList<>();
+        private int lostCount = 0;
+        private boolean endlessMode = false;      // chosen after a win: the run goes on with no goal, only the lose conditions
+        private int lostBaseline = 0;             // residents lost before going endless (a fresh set of lives)
+        private String wonGrade = "";
+        private boolean endScreenOpen = false, runWon = false, endNewBest = false;
+        private String endReason = "", endGrade = "";
+        private int endRow = 0, endDays = 0, endSaved = 0, endLost = 0, endScore = 0, bestScore = 0;
+        private long endShownMillis = 0L, endLastKeyMillis = 0L;
+
+        private static Path bestPath() {
+            return Paths.get(System.getProperty("user.home"), ".quarantine_haven", "best.properties");
+        }
+
+        private int readBestScore() {
+            try (InputStream in = Files.newInputStream(bestPath())) {
+                Properties pr = new Properties();
+                pr.load(in);
+                return getI(pr, "bestScore", 0);
+            } catch (Exception e) {
+                return 0;
+            }
+        }
+
+        private void writeBestScore(int value) {
+            try {
+                Path file = bestPath();
+                Files.createDirectories(file.getParent());
+                Properties pr = new Properties();
+                put(pr, "bestScore", value);
+                try (java.io.OutputStream out = Files.newOutputStream(file)) {
+                    pr.store(out, "Quarantine Haven best run");
+                }
+            } catch (Exception ignored) {
+                // best score just isn't remembered
+            }
+        }
+
+        private String heOf(PatientData p) { return p.isFemale ? "she" : "he"; }
+        private String hisOf(PatientData p) { return p.isFemale ? "her" : "his"; }
+        private String himOf(PatientData p) { return p.isFemale ? "her" : "him"; }
+        private static String cap(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
+
+        private String causeOf(String need) {
+            switch (need) {
+                case "HUNGRY": return "hunger";
+                case "THIRSTY": return "thirst";
+                default: return "illness";
+            }
+        }
+
+        /** A named resident died: remember them. */
+        private void recordDeath(PatientData p) {
+            Memorial m = new Memorial();
+            m.name = nameOf(p);
+            m.day = day;
+            m.cause = causeOf(p.need);
+            memorial.add(m);
+            lostCount++;
+            addPop(p, "RIP", new Color(240, 110, 95));
+            playSound("death");
+            shakeUntilNanos = System.nanoTime() + 450_000_000L;
+            if (p.vip) {
+                score -= 300;
+                addNotice("The VIP is gone... the shelter's reputation takes a hit (-300).", new Color(225, 112, 83));
+            }
+            String msg = "In memory: " + m.name + ", Day " + m.day + " (" + m.cause + ").  -100";
+            currentEvent = "WARNING: " + m.name + " died of " + m.cause + "! (" + (lostCount - lostBaseline) + "/" + LOSE_DEATHS + " lost, -100)";
+            addNotice(msg, new Color(225, 112, 83));
+        }
+
+        private String memorialSummary() {
+            if (memorial.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            for (int i = memorial.size() - 1; i >= 0 && shown < 6; i--, shown++) {
+                if (sb.length() > 0) sb.append(",  ");
+                sb.append(memorial.get(i).name).append(" (Day ").append(memorial.get(i).day).append(")");
+            }
+            if (memorial.size() > shown) sb.append("  +").append(memorial.size() - shown).append(" more");
+            return sb.toString();
+        }
+
+        private String gradeFor(boolean won, int days, int lost) {
+            if (!won) return days >= 10 ? "D" : "F";
+            if (lost == 0) return "S";
+            if (lost <= 1) return "A";
+            if (lost <= 2) return "B";
+            if (lost <= 3) return "C";
+            return "D";
+        }
+
+        private void checkRunEnd() {
+            if (endScreenOpen) return;
+            if (lostCount - lostBaseline >= LOSE_DEATHS) {
+                finishRun(false, LOSE_DEATHS + " residents died on your watch. The authorities have closed the shelter.");
+            } else if (score < LOSE_SCORE) {
+                finishRun(false, "Your score fell below zero - the shelter lost its funding and was shut down.");
+            } else if (!endlessMode && day > WIN_DAYS) {
+                finishRun(true, "You kept the shelter running for " + WIN_DAYS + " days. The outbreak is under control!");
+            } else if (!endlessMode && dischargedCount >= WIN_DISCHARGED) {
+                finishRun(true, "You sent " + WIN_DISCHARGED + " residents home safely. Mission accomplished!");
+            }
+        }
+
+        private void finishRun(boolean won, String reason) {
+            if (endScreenOpen) return;
+            if (won) score += 500;                               // completion bonus
+            endDays = Math.max(0, day - 1);
+            endSaved = dischargedCount;
+            endLost = lostCount;
+            endScore = score;
+            endGrade = endlessMode && !won ? wonGrade : gradeFor(won, endDays, endLost);   // after a win the victory grade stays
+            if (won) wonGrade = endGrade;
+            if (endlessMode && !won) reason = "Your victory run lasted until Day " + day + ". " + reason;
+            int best = readBestScore();
+            endNewBest = endScore > best;
+            bestScore = Math.max(best, endScore);
+            if (endNewBest) writeBestScore(endScore);
+            runWon = won;
+            endReason = reason;
+            endRow = 0;
+            endShownMillis = System.currentTimeMillis();
+            pauseMenuOpen = false;
+            hirePanelOpen = false;
+            storagePanelOpen = false;
+            talkTarget = null;
+            skipSaveOnExit = true;                                // a finished run is not saved
+            try {
+                Files.deleteIfExists(savePath());
+            } catch (Exception ignored) {
+                // nothing to delete
+            }
+            endScreenOpen = true;
+            currentEvent = won ? "SHELTER SECURED!" : endlessMode ? "RUN ENDED." : "SHELTER CLOSED.";
+        }
+
+        /** The buttons on the end screen: a win also offers to keep playing. */
+        private String[] endItems() {
+            return runWon ? new String[]{"CONTINUE PLAYING", "PLAY AGAIN", "MAIN MENU"} : new String[]{"PLAY AGAIN", "MAIN MENU"};
+        }
+
+        /** After a win: carry on with the same shelter, no goal, a fresh set of lives. */
+        private void continueEndless() {
+            long frozenFor = System.currentTimeMillis() - endShownMillis;
+            endScreenOpen = false;
+            endlessMode = true;
+            lostBaseline = lostCount;
+            skipSaveOnExit = false;
+            shiftTimers(frozenFor);                               // nothing "happened" while the end screen was up
+            String msg = "Endless mode: keep the shelter going. You have " + LOSE_DEATHS + " lives again.";
+            currentEvent = msg;
+            addNotice(msg, new Color(132, 214, 165));
+            saveGame();
+        }
+
+        private void endScreenKey(int keyCode) {
+            long now = System.currentTimeMillis();
+            if (now - endShownMillis < 900L || now - endLastKeyMillis < 130L) return;
+            endLastKeyMillis = now;
+            switch (keyCode) {
+                case KeyEvent.VK_W:
+                case KeyEvent.VK_UP:
+                    endRow = (endRow - 1 + endItems().length) % endItems().length;
+                    break;
+                case KeyEvent.VK_S:
+                case KeyEvent.VK_DOWN:
+                    endRow = (endRow + 1) % endItems().length;
+                    break;
+                case KeyEvent.VK_E:
+                case KeyEvent.VK_ENTER: {
+                    interactionKeyDown = true;                    // a held E must not fire in the new game
+                    String choice = endItems()[Math.min(endRow, endItems().length - 1)];
+                    if (choice.equals("CONTINUE PLAYING")) continueEndless();
+                    else if (choice.equals("PLAY AGAIN")) startNewGame();
+                    else goToMainMenu();
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        private void renderEndScreen(Graphics2D g) {
+            g.setColor(new Color(0, 0, 0, 205));
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            Color accent = runWon ? new Color(109, 198, 146) : endlessMode ? new Color(236, 170, 60) : new Color(225, 112, 83);
+            String[] items = endItems();
+            int panelW = 780, panelH = 486 + items.length * 54;
+            int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
+            g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 252), px, py + panelH, new Color(20, 36, 49, 250)));
+            g.fillRoundRect(px, py, panelW, panelH, 18, 18);
+            g.setColor(new Color(104, 148, 159, 190));
+            g.drawRoundRect(px, py, panelW, panelH, 18, 18);
+            g.setColor(accent);
+            g.fillRoundRect(px, py, panelW, 6, 8, 8);
+
+            g.setFont(new Font("SansSerif", Font.BOLD, 32));
+            g.setColor(accent);
+            g.drawString(runWon ? "SHELTER SECURED" : endlessMode ? "RUN ENDED" : "SHELTER CLOSED", px + 30, py + 60);
+            g.setFont(new Font("SansSerif", Font.PLAIN, 14));
+            g.setColor(new Color(214, 226, 230));
+            int ry = py + 86;
+            int lineCount = 0;
+            for (String line : wrapText(g, endReason, panelW - 60, new Font("SansSerif", Font.PLAIN, 14))) {
+                if (lineCount++ >= 2) break;
+                g.setFont(new Font("SansSerif", Font.PLAIN, 14));
+                g.drawString(line, px + 30, ry);
+                ry += 20;
+            }
+
+            // stat tiles
+            String[] labels = {"DAYS SURVIVED", "PATIENTS SAVED", "PATIENTS LOST", "FINAL SCORE", "GRADE"};
+            String[] values = endlessMode ? new String[]{String.valueOf(endDays), String.valueOf(endSaved), String.valueOf(endLost), String.format("%,d", endScore), endGrade}
+                    : new String[]{endDays + " / " + WIN_DAYS, endSaved + " / " + WIN_DISCHARGED, endLost + " / " + LOSE_DEATHS,
+                    String.format("%,d", endScore), endGrade};
+            int tileW = 134, tileH = 92, tileGap = 12;
+            int tx0 = px + 30, ty = py + 134;
+            for (int i = 0; i < labels.length; i++) {
+                int tx = tx0 + i * (tileW + tileGap);
+                boolean grade = i == labels.length - 1;
+                g.setColor(grade ? new Color(36, 58, 70, 240) : new Color(24, 40, 52, 220));
+                g.fillRoundRect(tx, ty, tileW, tileH, 12, 12);
+                g.setColor(grade ? accent : new Color(70, 96, 110, 170));
+                g.drawRoundRect(tx, ty, tileW, tileH, 12, 12);
+                g.setFont(new Font("SansSerif", Font.BOLD, 10));
+                g.setColor(new Color(151, 177, 188));
+                g.drawString(labels[i], tx + 14, ty + 24);
+                g.setFont(new Font("SansSerif", Font.BOLD, grade ? 44 : 24));
+                g.setColor(grade ? accent : i == 2 && endLost > 0 ? new Color(240, 150, 125) : new Color(236, 241, 238));
+                g.drawString(values[i], tx + 14, ty + (grade ? 70 : 62));
+            }
+
+            // best score
+            g.setFont(new Font("SansSerif", Font.BOLD, 13));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("BEST SCORE  " + String.format("%,d", bestScore), px + 30, py + 256);
+            if (endNewBest) {
+                int a = 170 + (int) (85 * Math.sin(System.currentTimeMillis() / 220.0));
+                g.setColor(new Color(255, 226, 120, Math.max(0, Math.min(255, a))));
+                g.drawString("NEW BEST!", px + 190, py + 256);
+            }
+
+            // memorial
+            g.setColor(new Color(92, 119, 132, 150));
+            g.drawLine(px + 30, py + 274, px + panelW - 30, py + 274);
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(new Color(151, 177, 188));
+            g.drawString("IN MEMORY", px + 30, py + 298);
+            Font mf = new Font("SansSerif", Font.PLAIN, 13);
+            String text = memorial.isEmpty() ? "Nobody was lost. Every resident who could be saved, was."
+                    : memorialSummary();
+            int my = py + 320;
+            int ml = 0;
+            g.setColor(memorial.isEmpty() ? new Color(160, 235, 180) : new Color(228, 214, 200));
+            for (String line : wrapText(g, text, panelW - 60, mf)) {
+                if (ml++ >= 3) break;
+                g.setFont(mf);
+                g.drawString(line, px + 30, my);
+                my += 19;
+            }
+
+            // buttons
+            String[] hints = new String[items.length];
+            for (int i = 0; i < items.length; i++) {
+                hints[i] = items[i].equals("CONTINUE PLAYING") ? "Keep going with the same shelter - no goal, " + LOSE_DEATHS + " fresh lives."
+                        : items[i].equals("PLAY AGAIN") ? "Start a brand new run - can you beat your best?" : "Back to the title screen.";
+            }
+            int by0 = py + 392;
+            for (int i = 0; i < items.length; i++) {
+                int by = by0 + i * 54;
+                boolean sel = i == endRow;
+                g.setColor(sel ? new Color(36, 58, 70, 235) : new Color(24, 40, 52, 200));
+                g.fillRoundRect(px + 30, by, panelW - 60, 46, 10, 10);
+                g.setColor(sel ? new Color(244, 153, 75) : new Color(70, 96, 110, 160));
+                g.drawRoundRect(px + 30, by, panelW - 60, 46, 10, 10);
+                g.setFont(new Font("SansSerif", Font.BOLD, 16));
+                g.setColor(new Color(236, 241, 238));
+                g.drawString(items[i], px + 50, by + 21);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 11));
+                g.setColor(new Color(151, 177, 188));
+                g.drawString(hints[i], px + 50, by + 37);
             }
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(244, 183, 127));
-            g.drawString("W / S  SELECT     E / ENTER  CONFIRM     ESC  LEAVE", px + 24, py + panelH - 12);
+            g.drawString("W / S  SELECT     E / ENTER  CONFIRM", px + 30, py + panelH - 14);
+        }
+
+        // ---------- PATIENT STORIES, HINTS + FAREWELLS ----------
+        private String storyLine(PatientData p) {
+            ensurePatientTraits(p);
+            int dayNo = Math.max(1, Math.min(QUARANTINE_DAYS, day - p.arrivalDay + 1));
+            String name = nameOf(p);
+            String status;
+            if (dayNo <= 1) status = name + " only arrived today and is still finding " + hisOf(p) + " feet.";
+            else if (dayNo >= QUARANTINE_DAYS) status = name + " has been here " + dayNo + " days - " + heOf(p) + " goes home at dawn!";
+            else if (QUARANTINE_DAYS - dayNo == 1) status = name + " has been here " + dayNo + " days - " + heOf(p) + "'s almost home.";
+            else status = name + " has been here " + dayNo + " days and is settling in.";
+            return status + " " + cap(heOf(p)) + " can't wait to see " + hisOf(p) + " " + p.waitingFor + ".";
+        }
+
+        /** Something the resident noticed around the shelter - built from what is really going on. */
+        private String hintLine(PatientData p) {
+            long now = System.currentTimeMillis();
+            List<String> hints = new ArrayList<>();
+            for (PatientData q : patients) {
+                if (q == p || q.leaving || q.arriving) continue;
+                if (q.restless && q.need.equals("HEALTHY") && q.nextEscapeMillis - now < 60_000L) {
+                    hints.add("I keep seeing " + nameOf(q) + " near the gate. I think " + heOf(q) + "'s planning to slip out.");
+                }
+                if (isCritical(q)) hints.add(nameOf(q) + " looked really pale earlier. Please get a doctor to " + himOf(q) + " fast.");
+                else if (q.resting) hints.add(nameOf(q) + " went to bed looking exhausted. " + cap(heOf(q)) + " could use a visit.");
+            }
+            if (food < 25 || water < 25) hints.add("I overheard the kitchen is nearly out of " + (food < water ? "food" : "water") + ". Check the storage room.");
+            if (medicine < 20) hints.add("The medicine shelf looked pretty bare when I walked past.");
+            if (!puddles.isEmpty()) hints.add("Somebody is going to slip on those puddles out in the yard.");
+            if (leafPiles.size() >= 4) hints.add("The yard is full of leaves. It makes the place feel neglected.");
+            if (stackedTrashCount >= 3) hints.add("The trash pile by the wall is getting big. It's starting to smell.");
+            if (!guards.isEmpty() && patients.size() > guards.size() * 5) {
+                hints.add(nameOf(guards.get(p.rand.nextInt(guards.size()))) + ", the guard at the gate, looks exhausted. Maybe hire another one?");
+            }
+            if (!doctors.isEmpty() && patients.size() > doctors.size() * 4) {
+                hints.add("Dr. " + nameOf(doctors.get(p.rand.nextInt(doctors.size()))) + " hasn't sat down all day. Another doctor would help.");
+            }
+            if (hints.isEmpty()) return "\"Honestly? Things feel calm today. Thank you for asking.\"";
+            return "\"" + hints.get(p.rand.nextInt(hints.size())) + "\"";
+        }
+
+        private String farewellLine(PatientData p) {
+            ensurePatientTraits(p);
+            String likes = likesOf(p);
+            if (p.chatCount >= 2) return pick("Thanks for all our chats, Overseer!", "I'll miss our talks about " + likes + "!");
+            return pick("Thank you for everything, Overseer!", "I'm going to see my " + p.waitingFor + "!", "Back home to " + likes + ". Bye!");
         }
 
         // ---------- PAUSE MENU (press BACKSPACE) ----------
-        private static final String[] PAUSE_ITEMS = {"RESUME", "SAVE GAME", "SAVE & LOG OUT", "LOG OUT & ERASE SAVE"};
+        private static final String[] PAUSE_ITEMS = {"RESUME", "SAVE GAME", "SAVE & MAIN MENU"};
         private static final String[] PAUSE_HINTS = {
                 "Back to the shelter.", "Write your progress to the save file.",
-                "Save, then close the game. Your progress is here next time.",
-                "Delete the save and close the game. Next start is a brand new game."};
+                "Save, then go back to the main menu.",
+        };
         private boolean pauseMenuOpen = false;
         private int pauseMenuRow = 0;
         private boolean pauseConfirmErase = false;
@@ -580,6 +1437,10 @@ public class Program {
             long animOffsetNanos;        // random offset so cars don't bounce in sync
             boolean hire;                // the recruitment van (drives in the normal traffic flow)
             String label;                // small tag drawn above the van
+            boolean pickup;              // a taxi collecting a discharged patient at the gate
+            int pickupState;             // 0 = driving to the gate, 1 = waiting for the patient, 2 = driving off
+            float stopX;                 // where it halts in front of the gate
+            long waitSince;
         }
         private final List<RoadTrafficCar> roadTraffic = new CopyOnWriteArrayList<>();
         private final Random roadTrafficRandom = new Random();
@@ -607,6 +1468,7 @@ public class Program {
             float posX, currentY;
             boolean isInside = false;
             int floor = 1;
+            int ward = 0;                // which patient ward building (0 / 1) they are in or belong to
             NavAgent nav = new NavAgent();
             String name = "";            // see nameOf(): handed out lazily from NPC_NAMES
             String likes = "";           // see likesOf()
@@ -639,6 +1501,12 @@ public class Program {
             long treatStartMillis = 0L;   // != 0 while the doctor is standing with a patient, treating them
             long waitStartMillis = 0L;    // when the doctor started waiting in a room for the patient to arrive
             PatientData targetPatient = null;
+            long treatLength = 2000L;        // normal treatment; critical patients get longer intensive care
+            boolean treatIntensive = false;
+            long calledStartMillis = 0L;     // state 3 = called to the overseer
+            long calledUntilMillis = 0L;
+            boolean calledReported = false;
+            boolean trailing = false;        // currently walking after the overseer
             long roamTimer = System.currentTimeMillis();
             Random rand = new Random();
 
@@ -655,6 +1523,8 @@ public class Program {
 
         private static class PatientData extends NavActor {
             int id;
+            boolean vip = false;            // a VIP: big reward if they get home, penalty if they die
+            boolean carryingLoot = false;   // runaway event: running off with a bag of medicine
             float targetX, targetY;
             boolean destInside;
             int destFloor;
@@ -669,6 +1539,8 @@ public class Program {
             boolean arriving = false;    // walking in through the gate
             boolean leaving = false;     // quarantine finished: heading for the gate
             boolean exiting = false;     // walking out through the gate
+            RoadTrafficCar pickupCar;    // the car sent to collect them (not saved)
+            long pickupWaitSince = 0L;   // when they started waiting at the gate for a ride (not saved)
             boolean isFemale;
             String need = "HEALTHY";
             float hp = 100.0f;
@@ -680,6 +1552,25 @@ public class Program {
             boolean escaping = false;        // heading for the gate
             boolean escorted = false;        // caught: a guard is walking them back to their room
             long lastGuardCallMillis = 0L;
+            boolean resting = false;         // very weak: lies in their own bed until recovered
+            boolean lyingDown = false;
+            boolean criticalNotified = false;
+            String waitingFor = "";          // who they can't wait to see again once they're home
+            int chatCount = 0;               // how often the overseer has chatted with them
+            String farewell = "";            // what they say on the way out of the gate
+            int canteenState = 0;            // 0 none, 1 walking to the canteen, 2 eating
+            int canteenSpot = -1, canteenFloor = 1;
+            float canteenX, canteenY;
+            boolean canteenMeal = false;     // a social meal (not a cure)
+            long canteenStartMillis = 0L, eatUntilMillis = 0L, nextCanteenMillis = 0L;
+            long slipCooldownMillis = 0L;
+            // social activities (games / chat with another resident)
+            int playState = 0;               // 0 none, 1 walking to the spot, 2 playing
+            PatientData playPartner = null;
+            boolean playHost = false, playReady = false, playInside = false;
+            int playKind = 0, playFloor = 1, playFacing = FACE_DOWN;
+            float playX, playY;
+            long playStartMillis = 0L, playUntilMillis = 0L, nextPlayMillis = 0L;
             Random rand = new Random();
 
             public PatientData(int id, float startX, float startY, boolean isInside, int floor) {
@@ -709,6 +1600,9 @@ public class Program {
             boolean carrying = false;     // walking the bagged trash out to the pile
             long storageStartMillis = 0L;
             PatientData escortTarget = null;   // runaway being chased (taskState 6) / escorted (taskState 7)
+            int duty = 0;                      // 0 patrol, 1 mop duty, 2 broom duty (set by talking to the guard)
+            Object cleanTarget = null;         // the puddle / leaf pile being cleaned (taskState 8 / 9)
+            long cleanStartMillis = 0L;
             long roamTimer = System.currentTimeMillis();
             Random rand = new Random();
 
@@ -720,6 +1614,17 @@ public class Program {
             }
         }
         private List<GuardData> guards = new CopyOnWriteArrayList<>();
+
+        private static class ReceptionistData extends NavActor {
+            ReceptionistData(float x, float y, int floor, int ward) {
+                this.posX = x;
+                this.currentY = y;
+                this.isInside = true;
+                this.floor = floor;
+                this.ward = ward;
+            }
+        }
+        private final List<ReceptionistData> receptionists = new CopyOnWriteArrayList<>();
         private List<StaffUnit> staffList = new ArrayList<>();
 
         private final Rectangle[] buildingWalls = {
@@ -734,16 +1639,21 @@ public class Program {
         };
         private static final String STORAGE_ROOM_NAME = "STORAGE ROOM";
         private final String[] buildingNames = {"PATIENT WARD 1", "PATIENT WARD 2", STORAGE_ROOM_NAME}; // 3rd building = storage room
+        // the small building at the lower left is solid all the way across (art spans x 137-288, y 380-462)
         private final Rectangle[] lowerBuildingWalls = {
-                new Rectangle(132, 382, 58, 116),
-                new Rectangle(234, 382, 56, 116)
+                new Rectangle(134, 378, 158, 86)
         };
         private final Rectangle bottomWallLeft = new Rectangle(74, 470, 486, 100);
         private final Rectangle bottomWallRight = new Rectangle(886, 470, 234, 100);
         // The gate sits in the gap between the two wall pieces: it is solid, nobody walks through or onto it
         private final Rectangle gateWall = new Rectangle(560, 470, 326, 100);
         private final Rectangle leftWall = new Rectangle(74, 42, 48, 428);
-        private final Rectangle rightFence = new Rectangle(1104, 42, 48, 428);
+        private final Rectangle rightFence = new Rectangle(1086, 42, 66, 428);
+        // things standing in the yard next to the basketball court (map_bg2.png): two benches and two bushes
+        private final Rectangle[] yardProps = {
+                new Rectangle(922, 242, 52, 20), new Rectangle(986, 242, 52, 20),
+                new Rectangle(886, 238, 36, 30), new Rectangle(1038, 238, 36, 30)
+        };
         // ---------- WARD INTERIOR (interior_map.png) ----------
         // The art has 7 small ward rooms down each side wall (each with a doorway on its inner edge), a 6-room medical
         // block in the middle, an UP staircase on the left and a DOWN staircase on the right. Rooms repeat every 101px.
@@ -761,9 +1671,10 @@ public class Program {
         private final Rectangle indoorExit = new Rectangle(550, 654, 100, 56);
 
         // ---------- RECEPTIONISTS (one at the front desk on every floor) ----------
-        private static final float RECEPTION_X = 572f, RECEPTION_Y = 346f;   // stands in the gap of the medical desk
+        private static final float RECEPTION_X = 587f, RECEPTION_Y = 346f;   // stands in the gap of the medical desk
         private final Rectangle receptionZone = new Rectangle(520, 330, 162, 92);
         private BufferedImage[] receptionistFrames;
+        private BufferedImage[] serverFramesA, serverFramesB;   // canteen servers (the nurse sprite in amber / teal)
 
         private static int wardBandTop(int band) {
             return WARD_BAND_TOP + WARD_BAND_PERIOD * band;
@@ -798,7 +1709,9 @@ public class Program {
             r.add(new Rectangle(597, 8, 5, 295));                           // divider between its two columns
             r.add(new Rectangle(225, 0, 150, 114));                         // UP staircase
             r.add(new Rectangle(820, 0, 155, 114));                         // DOWN staircase
-            r.add(new Rectangle(538, 340, 126, 48));                        // medical station counter
+            r.add(new Rectangle(530, 328, 140, 54));                        // reception desk + the unit behind it
+            r.add(CANTEEN_SOLID);                                           // canteen: sign, kitchen unit and serving counter
+            for (int tx : CANTEEN_TABLE_X) r.add(new Rectangle(tx, CANTEEN_TABLE_Y, 56, 20));   // canteen tables
             if (withExitConsole) r.add(new Rectangle(495, 652, 55, 36));    // exit console (ground floor only)
             r.add(new Rectangle(472, 324, 16, 24));                         // plants beside the medical block
             r.add(new Rectangle(718, 324, 16, 24));
@@ -844,7 +1757,7 @@ public class Program {
         // If it looks shifted up/down on your map, change WALL_OVERLAY_Y.
         private static final int WALL_OVERLAY_Y = 364;
         private BufferedImage wallOverlayImage;
-        private final int[] storedStock = new int[4];                    // what is in the storage room
+        private final int[] storedStock = {200, 200, 100, 60};                    // what is in the storage room
         private final boolean[] autoRestock = new boolean[4];            // issue stock to the supply line automatically
         private final int[] restockBelow = {120, 120, 60, 40};           // ...whenever on-hand falls below this
         private boolean storagePanelOpen = false;
@@ -889,7 +1802,8 @@ public class Program {
 
         public ShelterScreen() {
             super("SHELTER_SCREEN");
-            mapBgImage = loadImage("/map_bg.png");
+            mapBgImage = loadImage("/map_bg2.png");                 // new yard art: basketball court, no gate (the gate is drawn by the game)
+            if (mapBgImage == null) mapBgImage = loadImage("/map_bg.png");
             interiorBgImage = loadImage("/interior_map.png");
             interiorUpperBgImage = loadImage("/interior_map_upper.png");
             if (interiorUpperBgImage == null) {
@@ -898,11 +1812,10 @@ public class Program {
                 System.err.println("interior_map_upper.png not found on the classpath - building the upper-floor art from interior_map.png");
                 interiorUpperBgImage = buildUpperFloorBg(interiorBgImage);
             }
+            interiorBg2Image = loadImage("/interior_map_2.png");
+            interiorUpperBg2Image = loadImage("/interior_map_upper_2.png");
             storageBgImage = loadImage("/storage_room.png");
-            wallOverlayImage = loadImage("/wall_gate_overlay.png");
-            if (wallOverlayImage == null) {
-                System.err.println("wall_gate_overlay.png not found on the classpath - put it in src/main/resources next to map_bg.png");
-            }
+            // (the gate is now drawn from GateArt.java; wall_gate_overlay.png is no longer used)
             overseerSheet = trimTransparent(loadImage("/overseer_sprite.png"));
             overseerWalkDown = loadFrames("/overseer_walk_down.png", false);
             overseerWalkUp = loadFrames("/overseer_walk_up.png", false);
@@ -918,6 +1831,10 @@ public class Program {
             // Own receptionist art is used if you add it (64x64 frames in a row); otherwise the nurse is recoloured
             receptionistFrames = loadFrames("/receptionist_idle_down.png", false);
             if (receptionistFrames == null && doctorIdleDown != null) receptionistFrames = tintFrames(doctorIdleDown);
+            if (doctorIdleDown != null) {
+                serverFramesA = tintFrames(doctorIdleDown, 0.09f);
+                serverFramesB = tintFrames(doctorIdleDown, 0.46f);
+            }
             guardianSheet = trimTransparent(loadImage("/guardian_sprite.png"));
             guardWalkDown = loadFrames("/guard_walk_down.png", false);
             guardWalkUp = loadFrames("/guard_walk_up.png", false);
@@ -961,15 +1878,19 @@ public class Program {
             }
 
             doctors.add(new DoctorData(300, 430, false, 1)); // was inside a wall
-            doctors.add(new DoctorData(400, 450, true, 2)); // lobby (old spot was inside a room block)
+            DoctorData wardTwoDoctor = new DoctorData(400, 450, true, 2); // lobby of ward 2
+            wardTwoDoctor.ward = 1;
+            doctors.add(wardTwoDoctor);
 
             // Moved left guard further down into open walkway area (Y=445)
             guards.add(new GuardData(208, 440)); // was inside the lower-building wall
             guards.add(new GuardData(600, 450));
             for (GuardData guard : guards) guard.flashlightAngle = Math.PI / 2; // start pointing down the walkway
+            for (int w = 0; w < 2; w++) for (int f = 1; f <= 3; f++) receptionists.add(new ReceptionistData(RECEPTION_X, RECEPTION_Y, f, w));   // one at every front desk
 
             // Continue from the last save (if any); closing the window also saves
             boolean continued = loadGame();
+            rollDailyGoals();
             if (continued) addNotice("Progress loaded - Day " + day + ".", new Color(132, 214, 165));
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 if (!skipSaveOnExit) saveGame();
@@ -999,6 +1920,7 @@ public class Program {
             bindKey(KeyEvent.VK_LEFT, e -> { if (storagePanelOpen) storagePanelKey(KeyEvent.VK_LEFT, e.isShiftDown()); });
             bindKey(KeyEvent.VK_RIGHT, e -> { if (storagePanelOpen) storagePanelKey(KeyEvent.VK_RIGHT, e.isShiftDown()); });
             bindKey(KeyEvent.VK_R, e -> { if (storagePanelOpen) storagePanelKey(KeyEvent.VK_R, e.isShiftDown()); });
+            bindKey(KeyEvent.VK_B, e -> { if (storagePanelOpen) storagePanelKey(KeyEvent.VK_B, e.isShiftDown()); });
             bindKey(KeyEvent.VK_E, e -> {
                 if (!interactionKeyDown) {
                     interactionKeyDown = true;
@@ -1006,14 +1928,28 @@ public class Program {
                 }
             });
             Input.keyboard().onKeyReleased(KeyEvent.VK_E, e -> interactionKeyDown = false);
+            for (int k : new int[]{KeyEvent.VK_E, KeyEvent.VK_ENTER, KeyEvent.VK_W, KeyEvent.VK_S, KeyEvent.VK_UP, KeyEvent.VK_DOWN}) {
+                Input.keyboard().onKeyReleased(k, e -> talkKeysDown.remove(k));
+            }
+            // Q = leave the conversation
+            Input.keyboard().onKeyPressed(KeyEvent.VK_Q, e -> {
+                if (!pauseMenuOpen && talkTarget != null) closeTalk();
+            });
             bindKey(KeyEvent.VK_ENTER, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_ENTER); });
             // BACKSPACE = pause menu (resume / save / log out)
             Input.keyboard().onKeyPressed(KeyEvent.VK_BACK_SPACE, e -> {
+                if (endScreenOpen || cardOpen()) return;
                 if (pauseMenuOpen) closePauseMenu();
                 else openPauseMenu();
             });
             // ESC = close a panel, otherwise step back out of the building
+            Input.keyboard().onKeyPressed(KeyEvent.VK_M, e -> {
+                soundOn = !soundOn;
+                currentEvent = soundOn ? "Sound on  (M to mute)." : "Sound muted  (M to unmute).";
+            });
+            Input.keyboard().onKeyPressed(KeyEvent.VK_SPACE, e -> { if (cardOpen() && !endScreenOpen && !pauseMenuOpen) cardKey(KeyEvent.VK_SPACE); });
             Input.keyboard().onKeyPressed(KeyEvent.VK_ESCAPE, e -> {
+                if (endScreenOpen || cardOpen()) return;
                 if (pauseMenuOpen) closePauseMenu();
                 else if (talkTarget != null) closeTalk();
                 else if (hirePanelOpen) hirePanelOpen = false;
@@ -1023,7 +1959,8 @@ public class Program {
             bindKey(KeyEvent.VK_1, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_1); else assignTaskToNearestStaff(1); });
             bindKey(KeyEvent.VK_2, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_2); else assignTaskToNearestStaff(2); });
             bindKey(KeyEvent.VK_3, e -> { if (!hirePanelOpen) assignTaskToNearestStaff(3); });
-            bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) dispatchDoctorToNeedyPatient(); });
+            bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) callDoctorToOverseer(); });
+            bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
             bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
             bindKey(KeyEvent.VK_H, e -> toggleHirePanel());
             bindKey(KeyEvent.VK_T, e -> skipTutorial());
@@ -1041,13 +1978,16 @@ public class Program {
         /** Binds a key; while the pause menu is open every key goes to the menu instead. */
         private void bindKey(int keyCode, java.util.function.Consumer<KeyEvent> action) {
             Input.keyboard().onKeyPressed(keyCode, e -> {
-                if (pauseMenuOpen) pauseMenuKey(keyCode);
+                if (endScreenOpen) endScreenKey(keyCode);
+                else if (cardOpen()) cardKey(keyCode);
+                else if (pauseMenuOpen) pauseMenuKey(keyCode);
                 else if (talkTarget != null) talkMenuKey(keyCode);
                 else action.accept(e);
             });
         }
 
         private void openPauseMenu() {
+            if (transitionActive() || cardOpen()) return;
             pauseMenuOpen = true;
             pauseMenuRow = 0;
             pauseConfirmErase = false;
@@ -1070,10 +2010,20 @@ public class Program {
             nextPedestrianSpawn += ms;
             tutorialStepStartMillis += ms;
             lastAutosaveMillis += ms;
+            nextWeatherChangeMillis += ms;
+            nextPuddleMillis += ms;
+            nextLeafMillis += ms;
+            if (rainEndedMillis > 0L) rainEndedMillis += ms;
+            lastWeatherUpdateNanos = System.nanoTime();
+            for (Puddle pd : puddles) pd.bornMillis += ms;
             for (PatientData p : patients) {
                 p.nextEscapeMillis += ms;
                 if (p.chatCooldownUntil != 0L) p.chatCooldownUntil += ms;
                 p.lastGuardCallMillis += ms;
+                p.playUntilMillis += ms;
+                p.playStartMillis += ms;
+                p.nextPlayMillis += ms;
+                p.slipCooldownMillis += ms;
             }
             lastRoadTrafficUpdateNanos = System.nanoTime();
             lastPedestrianUpdateNanos = System.nanoTime();
@@ -1085,6 +2035,8 @@ public class Program {
             }
             for (DoctorData d : doctors) {
                 d.roamTimer += ms;
+                d.calledStartMillis += ms;
+                d.calledUntilMillis += ms;
                 if (d.treatStartMillis != 0L) d.treatStartMillis += ms;
                 if (d.waitStartMillis != 0L) d.waitStartMillis += ms;
                 if (d.nav.holdUntilMillis > 0) d.nav.holdUntilMillis += ms;
@@ -1131,26 +2083,36 @@ public class Program {
                     break;
                 case 2:
                     if (saveGame()) {
-                        exitGame();
+                        goToMainMenu();
                     } else {
-                        pauseMessage = "Could not write the save file - not closing.";
+                        pauseMessage = "Could not write the save file - not leaving.";
                     }
                     break;
                 default:
-                    if (!pauseConfirmErase) {
-                        pauseConfirmErase = true;
-                        pauseMessage = "Press E / Enter again to erase your progress and quit.";
-                    } else {
-                        skipSaveOnExit = true;
-                        try {
-                            Files.deleteIfExists(savePath());
-                        } catch (Exception ignored) {
-                            // nothing to delete
-                        }
-                        exitGame();
-                    }
                     break;
             }
+        }
+
+        /** Back to the title screen (MyGameScreen). The shelter stays frozen behind the pause menu until it is shown again. */
+        private void goToMainMenu() {
+            try {
+                for (Object screen : Game.screens().getAll()) {
+                    if (screen instanceof MyGameScreen) {
+                        Game.screens().display(((MyGameScreen) screen).getName());
+                        return;
+                    }
+                }
+            } catch (Throwable t) {
+                // fall through
+            }
+            pauseMessage = "Main menu screen not found.";
+        }
+
+        /** Coming back from the main menu: leave the pause menu so the shelter carries on where it stopped. */
+        @Override
+        public void prepare() {
+            super.prepare();
+            if (pauseMenuOpen) closePauseMenu();
         }
 
         private void exitGame() {
@@ -1237,6 +2199,417 @@ public class Program {
             }
             og.dispose();
             return out;
+        }
+
+        // ---------- WEATHER, PUDDLES, FALLING LEAVES + CLEANING TOOLS ----------
+        private static final int WEATHER_CLEAR = 0, WEATHER_RAIN = 1;
+        private static final int TOOL_NONE = 0, TOOL_MOP = 1, TOOL_BROOM = 2;
+        private static final String[] TOOL_NAMES = {"", "MOP", "BROOM"};
+        private static final int MAX_PUDDLES = 10, MAX_LEAF_PILES = 12, MAX_FALLING_LEAVES = 14;
+        private static final float TOOL_REACH = 62f;
+        private static final long TOOL_COOLDOWN_MILLIS = 380L;
+        private static final long PUDDLE_DRY_MILLIS = 150_000L;
+        // tool stands out in the yard, right beside the small buildings (feet position): walk up and press E to pick the tool up / put it back
+        private static final float[][] TOOL_STANDS = {{322f, 442f}, {368f, 442f}};
+        private static final int RAIN_DROPS = 150;
+        private static final Color[] LEAF_COLORS = {new Color(214, 120, 40), new Color(190, 60, 40),
+                new Color(222, 176, 52), new Color(150, 98, 46), new Color(120, 150, 52)};
+
+        private static class Puddle { float x, y; int w, h; long bornMillis; float seed; }
+        private static class FallingLeaf { float landX, landY, z, fallSpeed, phase, swayAmp; int color; }
+        private static class LeafPile { float x, y; int count; long seed; }
+        private final List<Puddle> puddles = new CopyOnWriteArrayList<>();
+        private final List<FallingLeaf> fallingLeaves = new CopyOnWriteArrayList<>();
+        private final List<LeafPile> leafPiles = new CopyOnWriteArrayList<>();
+        private final Random weatherRandom = new Random();
+        private int weather = WEATHER_CLEAR;
+        private float rainIntensity = 0f;
+        private long nextWeatherChangeMillis = System.currentTimeMillis() + 75_000L;
+        private long rainEndedMillis = 0L;
+        private long nextPuddleMillis = 0L;
+        private long nextLeafMillis = System.currentTimeMillis() + 4000L;
+        private long lastWeatherUpdateNanos = System.nanoTime();
+        private boolean rainHintShown = false, leafHintShown = false;
+        private int overseerTool = TOOL_NONE;
+        private long toolSwingStartMillis = 0L, lastToolUseMillis = 0L;
+        private final float[] rainX = new float[RAIN_DROPS], rainY = new float[RAIN_DROPS], rainSpeed = new float[RAIN_DROPS];
+        private boolean rainSeeded = false;
+
+        private void updateWeather() {
+            long nowNanos = System.nanoTime();
+            float dt = Math.max(0f, Math.min(0.25f, (nowNanos - lastWeatherUpdateNanos) / 1_000_000_000f));
+            lastWeatherUpdateNanos = nowNanos;
+            long now = System.currentTimeMillis();
+
+            if (now >= nextWeatherChangeMillis) {
+                if (weather == WEATHER_CLEAR) {
+                    weather = WEATHER_RAIN;
+                    nextWeatherChangeMillis = now + 50_000L + weatherRandom.nextInt(45_000);
+                    nextPuddleMillis = now + 1500L;
+                    String msg = rainHintShown ? "It's starting to rain - expect puddles in the yard."
+                            : "It's starting to rain! Puddles will form in the yard - take the MOP from its stand (E), then press F to mop.";
+                    rainHintShown = true;
+                    currentEvent = msg;
+                    addNotice(msg, new Color(105, 186, 225));
+                } else {
+                    weather = WEATHER_CLEAR;
+                    rainEndedMillis = now;
+                    nextWeatherChangeMillis = now + 100_000L + weatherRandom.nextInt(90_000);
+                    String msg = puddles.isEmpty() ? "The rain has stopped."
+                            : "The rain has stopped. Mop up the puddles before somebody slips!";
+                    currentEvent = msg;
+                    addNotice(msg, new Color(132, 207, 228));
+                }
+            }
+            float target = weather == WEATHER_RAIN ? 1f : 0f;
+            rainIntensity += (target - rainIntensity) * Math.min(1f, dt * 0.7f);
+            if (target == 0f && rainIntensity < 0.01f) rainIntensity = 0f;
+            if (rainIntensity > 0.02f) moveRain(dt);
+            if (weather == WEATHER_RAIN && rainIntensity > 0.5f && now >= nextPuddleMillis) {
+                nextPuddleMillis = now + 1600L + weatherRandom.nextInt(2400);
+                spawnPuddle(now);
+            }
+            if (weather == WEATHER_CLEAR && rainEndedMillis > 0L && now - rainEndedMillis > PUDDLE_DRY_MILLIS) puddles.clear();
+
+            if (weather == WEATHER_CLEAR && now >= nextLeafMillis && fallingLeaves.size() < MAX_FALLING_LEAVES) {
+                nextLeafMillis = now + 2500L + weatherRandom.nextInt(4500);
+                spawnLeaf();
+            }
+            for (FallingLeaf l : fallingLeaves) {
+                l.z -= l.fallSpeed * dt;
+                l.phase += dt * 2.6f;
+                if (l.z <= 0f) {
+                    fallingLeaves.remove(l);
+                    landLeaf(l);
+                }
+            }
+        }
+
+        private void moveRain(float dt) {
+            if (!rainSeeded) {
+                for (int i = 0; i < RAIN_DROPS; i++) {
+                    rainX[i] = weatherRandom.nextFloat() * (WORLD_WIDTH + 120);
+                    rainY[i] = weatherRandom.nextFloat() * WORLD_HEIGHT;
+                    rainSpeed[i] = 520f + weatherRandom.nextFloat() * 260f;
+                }
+                rainSeeded = true;
+            }
+            for (int i = 0; i < RAIN_DROPS; i++) {
+                rainY[i] += rainSpeed[i] * dt;
+                rainX[i] -= 60f * dt;
+                if (rainY[i] > WORLD_HEIGHT + 12) {
+                    rainY[i] = -weatherRandom.nextFloat() * 60f;
+                    rainX[i] = weatherRandom.nextFloat() * (WORLD_WIDTH + 120);
+                }
+            }
+        }
+
+        /** True when a puddle / leaf pile centred here (feet position) would sit on open ground. */
+        private boolean groundSpotFree(float px, float py) {
+            if (outdoorCollides(px - 13, py - 26) || outdoorCollides(px - 25, py - 26) || outdoorCollides(px - 1, py - 26)) return false;
+            for (float[] stand : TOOL_STANDS) {
+                if (Math.abs(px - stand[0]) < 40 && Math.abs(py - stand[1]) < 30) return false;
+            }
+            return true;
+        }
+
+        private void spawnPuddle(long now) {
+            if (puddles.size() >= MAX_PUDDLES) return;
+            for (int tries = 0; tries < 20; tries++) {
+                float px = 150 + weatherRandom.nextInt(930);
+                float py = 340 + weatherRandom.nextInt(125);
+                if (!groundSpotFree(px, py)) continue;
+                boolean tooClose = false;
+                for (Puddle o : puddles) if (Math.abs(o.x - px) < 50 && Math.abs(o.y - py) < 22) tooClose = true;
+                if (tooClose) continue;
+                Puddle p = new Puddle();
+                p.x = px;
+                p.y = py;
+                p.w = 34 + weatherRandom.nextInt(22);
+                p.h = 14 + weatherRandom.nextInt(8);
+                p.bornMillis = now;
+                p.seed = weatherRandom.nextFloat();
+                puddles.add(p);
+                return;
+            }
+        }
+
+        private void spawnLeaf() {
+            for (int tries = 0; tries < 20; tries++) {
+                float lx = 140 + weatherRandom.nextInt(940);
+                float ly = weatherRandom.nextFloat() < 0.65f ? 335 + weatherRandom.nextInt(130) : 100 + weatherRandom.nextInt(365);
+                if (!groundSpotFree(lx, ly)) continue;
+                FallingLeaf l = new FallingLeaf();
+                l.landX = lx;
+                l.landY = ly;
+                l.z = 120f + weatherRandom.nextInt(70);
+                l.fallSpeed = 24f + weatherRandom.nextInt(18);
+                l.phase = weatherRandom.nextFloat() * 6.28f;
+                l.swayAmp = 10f + weatherRandom.nextInt(12);
+                l.color = weatherRandom.nextInt(LEAF_COLORS.length);
+                fallingLeaves.add(l);
+                return;
+            }
+        }
+
+        private void landLeaf(FallingLeaf l) {
+            for (LeafPile pile : leafPiles) {
+                if (Math.hypot(pile.x - l.landX, (pile.y - l.landY) * 1.8) < 24) {
+                    pile.count = Math.min(8, pile.count + 1);
+                    return;
+                }
+            }
+            if (leafPiles.size() >= MAX_LEAF_PILES) return;
+            LeafPile pile = new LeafPile();
+            pile.x = l.landX;
+            pile.y = l.landY;
+            pile.count = 1;
+            pile.seed = weatherRandom.nextLong();
+            leafPiles.add(pile);
+            if (!leafHintShown && leafPiles.size() >= 2) {
+                leafHintShown = true;
+                String msg = "Leaves are piling up in the yard - take the BROOM from its stand (E), then press F to sweep.";
+                currentEvent = msg;
+                addNotice(msg, new Color(222, 176, 52));
+            }
+        }
+
+        private int nearbyToolStand(Rectangle bounds) {
+            for (int i = 0; i < TOOL_STANDS.length; i++) {
+                Rectangle zone = new Rectangle((int) TOOL_STANDS[i][0] - 34, (int) TOOL_STANDS[i][1] - 40, 68, 54);
+                if (bounds.intersects(zone)) return i;
+            }
+            return -1;
+        }
+
+        private void toggleTool(int tool) {
+            String name = TOOL_NAMES[tool].toLowerCase();
+            if (overseerTool == tool) {
+                overseerTool = TOOL_NONE;
+                currentEvent = "Put the " + name + " back on its stand.";
+            } else {
+                overseerTool = tool;
+                currentEvent = "Picked up the " + name + ". Press F next to "
+                        + (tool == TOOL_MOP ? "a puddle to mop it up." : "a leaf pile to sweep it away.");
+            }
+        }
+
+        /** True when the held tool has something to clean within reach. */
+        private boolean toolTargetNear() {
+            if (insideBuilding != null || overseerTool == TOOL_NONE) return false;
+            double cx = overseerX + PLAYER_WIDTH / 2.0, cy = overseerY + PLAYER_HEIGHT;
+            if (overseerTool == TOOL_MOP) {
+                for (Puddle p : puddles) if (Math.hypot(p.x - cx, (p.y - cy) * 1.5) <= TOOL_REACH + p.w / 4.0) return true;
+            } else {
+                for (LeafPile lp : leafPiles) if (Math.hypot(lp.x - cx, (lp.y - cy) * 1.5) <= TOOL_REACH) return true;
+            }
+            return false;
+        }
+
+        /** F: swing the mop / broom at whatever is within reach. */
+        private void useTool() {
+            if (transitionActive() || cardOpen()) return;
+            if (insideBuilding != null) {
+                currentEvent = overseerTool == TOOL_NONE ? "Your hands are empty." : "Mops and brooms are for the yard - take it outside.";
+                return;
+            }
+            if (overseerTool == TOOL_NONE) {
+                int st = nearbyToolStand(actorBoundsAt(overseerX, overseerY));
+                if (st >= 0) {                      // F next to a stand also picks the tool up
+                    toggleTool(st + 1);
+                    return;
+                }
+                currentEvent = "Your hands are empty. Take the mop or the broom from the stands in the yard (E).";
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastToolUseMillis < TOOL_COOLDOWN_MILLIS) return;
+            lastToolUseMillis = now;
+            toolSwingStartMillis = now;
+            double cx = overseerX + PLAYER_WIDTH / 2.0, cy = overseerY + PLAYER_HEIGHT;
+            int n = 0;
+            if (overseerTool == TOOL_MOP) {
+                for (Puddle p : puddles) {
+                    if (Math.hypot(p.x - cx, (p.y - cy) * 1.5) <= TOOL_REACH + p.w / 4.0) {
+                        puddles.remove(p);
+                        n++;
+                    }
+                }
+                if (n > 0) {
+                    dayMopped += n;
+                    checkDailyGoals();
+                    score += 8 * n;
+                    currentEvent = "Mopped up " + n + " puddle" + (n == 1 ? "" : "s") + "!  +" + (8 * n);
+                } else {
+                    currentEvent = "Nothing to mop here - walk up to a puddle first.";
+                }
+            } else {
+                int leaves = 0;
+                for (LeafPile lp : leafPiles) {
+                    if (Math.hypot(lp.x - cx, (lp.y - cy) * 1.5) <= TOOL_REACH) {
+                        leafPiles.remove(lp);
+                        n++;
+                        leaves += lp.count;
+                    }
+                }
+                if (n > 0) {
+                    daySwept += n;
+                    checkDailyGoals();
+                    score += 3 * leaves;
+                    currentEvent = "Swept up " + leaves + " leaves!  +" + (3 * leaves);
+                } else {
+                    currentEvent = "Nothing to sweep here - walk up to a leaf pile first.";
+                }
+            }
+        }
+
+        private void checkPuddleSlip(PatientData p, long nowMs) {
+            if (nowMs < p.slipCooldownMillis) return;
+            double fx = p.posX + PLAYER_WIDTH / 2.0, fy = p.currentY + PLAYER_HEIGHT;
+            for (Puddle pd : puddles) {
+                if (Math.abs(pd.x - fx) <= pd.w / 2.0 && Math.abs(pd.y - fy) <= pd.h / 2.0 + 3) {
+                    p.slipCooldownMillis = nowMs + 25_000L;
+                    p.hp = Math.max(1f, p.hp - 4f);
+                    addNotice(nameOf(p) + " slipped on a puddle!  -4 HP", new Color(240, 150, 110));
+                    return;
+                }
+            }
+        }
+
+        // ----- drawing -----
+        private void drawLeaf(Graphics2D g, double x, double y, double rot, Color c) {
+            Graphics2D t = (Graphics2D) g.create();
+            t.translate(x, y);
+            t.rotate(rot);
+            t.setColor(c);
+            t.fill(new Ellipse2D.Double(-5, -2.5, 10, 5));
+            t.setColor(c.darker());
+            t.drawLine(-5, 0, 5, 0);
+            t.dispose();
+        }
+
+        private void renderGroundMess(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            float dry = (weather == WEATHER_CLEAR && rainEndedMillis > 0L)
+                    ? Math.max(0f, 1f - (now - rainEndedMillis) / (float) PUDDLE_DRY_MILLIS) : 1f;
+            for (Puddle p : puddles) {
+                float grow = Math.min(1f, (now - p.bornMillis) / 6000f);
+                float scale = (0.35f + 0.65f * grow) * (0.55f + 0.45f * dry);
+                int w = Math.max(6, Math.round(p.w * scale)), h = Math.max(3, Math.round(p.h * scale));
+                int x = Math.round(p.x - w / 2f), y = Math.round(p.y - h / 2f);
+                g.setColor(new Color(40, 70, 105, 120));
+                g.fillOval(x, y, w, h);
+                g.setColor(new Color(110, 160, 205, 150));
+                g.fillOval(x + 2, y + 1, Math.max(2, w - 4), Math.max(2, h - 3));
+                g.setColor(new Color(220, 238, 255, 110));
+                g.fillOval(x + w / 4, y + h / 5, Math.max(2, w / 3), Math.max(2, h / 4));
+                if (overseerTool == TOOL_MOP) {
+                    g.setColor(new Color(255, 240, 150, 120 + (int) (60 * Math.sin(now / 200.0))));
+                    g.drawOval(x - 3, y - 3, w + 6, h + 6);
+                }
+                if (weather == WEATHER_RAIN) {
+                    double ph = ((now + (long) (p.seed * 1000)) % 900L) / 900.0;
+                    int rw = (int) (w * 0.6 * ph) + 3, rh = Math.max(2, (int) (h * 0.6 * ph) + 1);
+                    g.setColor(new Color(235, 245, 255, (int) (150 * (1 - ph))));
+                    g.drawOval(Math.round(p.x) - rw / 2, Math.round(p.y) - rh / 2, rw, rh);
+                }
+            }
+            for (LeafPile lp : leafPiles) {
+                Random r = new Random(lp.seed);
+                if (overseerTool == TOOL_BROOM) {
+                    g.setColor(new Color(255, 240, 150, 120 + (int) (60 * Math.sin(now / 200.0))));
+                    g.drawOval(Math.round(lp.x) - 18, Math.round(lp.y) - 9, 36, 18);
+                }
+                for (int i = 0; i < lp.count; i++) {
+                    double ox = (r.nextDouble() - 0.5) * 22, oy = (r.nextDouble() - 0.5) * 9;
+                    double rot = r.nextDouble() * Math.PI;
+                    drawLeaf(g, lp.x + ox, lp.y + oy, rot, LEAF_COLORS[r.nextInt(LEAF_COLORS.length)]);
+                }
+            }
+        }
+
+        private void renderFallingLeaves(Graphics2D g) {
+            for (FallingLeaf l : fallingLeaves) {
+                float k = Math.min(1f, l.z / 140f);
+                double sx = l.landX + Math.sin(l.phase) * l.swayAmp * k;
+                double sy = l.landY - l.z;
+                drawLeaf(g, sx, sy, l.phase * 1.3, LEAF_COLORS[l.color]);
+            }
+        }
+
+        private void renderRain(Graphics2D g) {
+            if (rainIntensity <= 0.02f) return;
+            g.setColor(new Color(35, 50, 75, Math.round(70 * rainIntensity)));
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            int n = (int) (RAIN_DROPS * rainIntensity);
+            g.setColor(new Color(200, 220, 245, 120));
+            for (int i = 0; i < n; i++) {
+                int x = Math.round(rainX[i]), y = Math.round(rainY[i]);
+                g.drawLine(x, y, x + 2, y - 11);
+            }
+        }
+
+        /** Handle goes up from the origin; the head (mop strands / broom bristles) sits at the origin. */
+        private void drawToolShape(Graphics2D t, int tool) {
+            t.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            t.setColor(new Color(150, 108, 66));
+            t.drawLine(0, -4, 0, -42);
+            t.setStroke(new BasicStroke(1f));
+            if (tool == TOOL_MOP) {
+                t.setColor(new Color(214, 218, 220));
+                t.fillRoundRect(-8, -8, 16, 9, 6, 6);
+                t.setColor(new Color(160, 168, 174));
+                for (int i = -6; i <= 6; i += 3) t.drawLine(i, 0, i - 1, 5);
+            } else {
+                t.setColor(new Color(214, 176, 78));
+                t.fillPolygon(new int[]{-8, 8, 5, -5}, new int[]{5, 5, -8, -8}, 4);
+                t.setColor(new Color(160, 120, 50));
+                t.drawLine(-6, 4, -4, -6);
+                t.drawLine(0, 5, 0, -7);
+                t.drawLine(6, 4, 4, -6);
+                t.setColor(new Color(120, 90, 60));
+                t.fillRect(-5, -10, 10, 3);
+            }
+        }
+
+        private void renderToolStands(Graphics2D g) {
+            for (int i = 0; i < TOOL_STANDS.length; i++) {
+                int x = (int) TOOL_STANDS[i][0], y = (int) TOOL_STANDS[i][1];
+                g.setColor(new Color(5, 10, 16, 80));
+                g.fillOval(x - 14, y - 3, 28, 8);
+                if (i == 0) {
+                    g.setColor(new Color(86, 120, 150));
+                    g.fillRoundRect(x - 10, y - 16, 20, 17, 6, 6);
+                    g.setColor(new Color(130, 165, 195));
+                    g.fillOval(x - 10, y - 19, 20, 7);
+                    g.setColor(new Color(70, 110, 160));
+                    g.fillOval(x - 8, y - 18, 16, 5);
+                } else {
+                    g.setColor(new Color(120, 90, 60));
+                    g.fillRect(x - 12, y - 4, 24, 4);
+                    g.fillRect(x - 10, y - 14, 3, 12);
+                    g.fillRect(x + 7, y - 14, 3, 12);
+                }
+                if (overseerTool != i + 1) {
+                    Graphics2D t = (Graphics2D) g.create();
+                    t.translate(x + (i == 0 ? 3 : 0), y - (i == 0 ? 6 : 2));
+                    t.rotate(0.15);
+                    drawToolShape(t, i + 1);
+                    t.dispose();
+                }
+                drawEntityLabel(g, TOOL_NAMES[i + 1], x, y + 16, new Color(225, 238, 245));
+            }
+        }
+
+        private void renderHeldTool(Graphics2D g) {
+            if (overseerTool == TOOL_NONE) return;
+            long since = System.currentTimeMillis() - toolSwingStartMillis;
+            double swing = since < 380 ? Math.sin(since / 380.0 * Math.PI * 2) * 0.8 : 0;
+            Graphics2D t = (Graphics2D) g.create();
+            t.translate(overseerX + 24 + swing * 10, overseerY + PLAYER_HEIGHT - 2);
+            t.rotate(0.35 + swing * 0.5);
+            drawToolShape(t, overseerTool);
+            t.dispose();
         }
 
         // ---------- PEDESTRIANS: sprites ----------
@@ -1327,21 +2700,21 @@ public class Program {
             Graphics2D clipped = (Graphics2D) g.create();       // keep walkers inside the map, never on the black border
             clipped.clipRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
             try {
-            for (int lane = 0; lane < 2; lane++) {              // farther lane first, so nearer walkers overlap it
-                int laneY = lane == 0 ? PEDESTRIAN_LANE_RIGHT_Y : PEDESTRIAN_LANE_LEFT_Y;
-                for (Pedestrian ped : pedestrians) {
-                    if (ped.groundY != laneY) continue;
-                    BufferedImage[] frames = ped.movingRight ? pedestrianFramesRight[ped.variant] : pedestrianFramesLeft[ped.variant];
-                    if (frames == null || frames.length == 0) continue;
-                    BufferedImage frame = frames[(int) (((nowMillis + ped.animOffsetMillis) / PEDESTRIAN_FRAME_MILLIS) % frames.length)];
-                    int width = Math.max(1, (int) Math.round(PEDESTRIAN_HEIGHT * frame.getWidth() / (double) frame.getHeight()));
-                    int drawX = Math.round(ped.x) - width / 2;
-                    int drawY = ped.groundY - PEDESTRIAN_HEIGHT;
-                    clipped.setColor(new Color(5, 10, 16, 70));
-                    clipped.fill(new Ellipse2D.Double(drawX + width * 0.2, ped.groundY - 3, width * 0.6, 6));
-                    clipped.drawImage(frame, drawX, drawY, width, PEDESTRIAN_HEIGHT, null);
+                for (int lane = 0; lane < 2; lane++) {              // farther lane first, so nearer walkers overlap it
+                    int laneY = lane == 0 ? PEDESTRIAN_LANE_RIGHT_Y : PEDESTRIAN_LANE_LEFT_Y;
+                    for (Pedestrian ped : pedestrians) {
+                        if (ped.groundY != laneY) continue;
+                        BufferedImage[] frames = ped.movingRight ? pedestrianFramesRight[ped.variant] : pedestrianFramesLeft[ped.variant];
+                        if (frames == null || frames.length == 0) continue;
+                        BufferedImage frame = frames[(int) (((nowMillis + ped.animOffsetMillis) / PEDESTRIAN_FRAME_MILLIS) % frames.length)];
+                        int width = Math.max(1, (int) Math.round(PEDESTRIAN_HEIGHT * frame.getWidth() / (double) frame.getHeight()));
+                        int drawX = Math.round(ped.x) - width / 2;
+                        int drawY = ped.groundY - PEDESTRIAN_HEIGHT;
+                        clipped.setColor(new Color(5, 10, 16, 70));
+                        clipped.fill(new Ellipse2D.Double(drawX + width * 0.2, ped.groundY - 3, width * 0.6, 6));
+                        clipped.drawImage(frame, drawX, drawY, width, PEDESTRIAN_HEIGHT, null);
+                    }
                 }
-            }
             } finally {
                 clipped.dispose();
             }
@@ -1349,6 +2722,10 @@ public class Program {
 
         /** Recolours the strongly red parts (cap cross etc.) of the nurse frames to blue so the receptionist looks different. */
         private BufferedImage[] tintFrames(BufferedImage[] source) {
+            return tintFrames(source, 0.58f);
+        }
+
+        private BufferedImage[] tintFrames(BufferedImage[] source, float hue) {
             BufferedImage[] result = new BufferedImage[source.length];
             for (int i = 0; i < source.length; i++) {
                 BufferedImage in = source[i];
@@ -1359,7 +2736,7 @@ public class Program {
                         if ((argb >>> 24) > 0) {
                             float[] hsb = Color.RGBtoHSB((argb >> 16) & 255, (argb >> 8) & 255, argb & 255, null);
                             boolean red = (hsb[0] < 0.04f || hsb[0] > 0.95f) && hsb[1] > 0.4f && hsb[2] > 0.4f;
-                            if (red) argb = (argb & 0xFF000000) | (Color.HSBtoRGB(0.58f, hsb[1], hsb[2]) & 0x00FFFFFF);
+                            if (red) argb = (argb & 0xFF000000) | (Color.HSBtoRGB(hue, hsb[1], hsb[2]) & 0x00FFFFFF);
                         }
                         out.setRGB(x, y, argb);
                     }
@@ -1369,34 +2746,123 @@ public class Program {
             return result;
         }
 
+        private final java.util.Map<BufferedImage, BufferedImage> upperHalfCache = new java.util.IdentityHashMap<>();
+
+        /** Same-size copy of a frame with only the top part of the character left: she sits behind the desk. */
+        private BufferedImage upperHalf(BufferedImage frame) {
+            synchronized (upperHalfCache) {
+                BufferedImage cached = upperHalfCache.get(frame);
+                if (cached != null) return cached;
+                int minY = frame.getHeight(), maxY = -1;
+                for (int yy = 0; yy < frame.getHeight(); yy++) {
+                    for (int xx = 0; xx < frame.getWidth(); xx++) {
+                        if ((frame.getRGB(xx, yy) >>> 24) > 40) {
+                            minY = Math.min(minY, yy);
+                            maxY = Math.max(maxY, yy);
+                        }
+                    }
+                }
+                if (maxY < 0) return frame;
+                int cut = minY + (int) Math.round((maxY - minY + 1) * 0.56);
+                BufferedImage out = new BufferedImage(frame.getWidth(), frame.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                Graphics2D og = out.createGraphics();
+                og.drawImage(frame, 0, 0, frame.getWidth(), cut, 0, 0, frame.getWidth(), cut, null);
+                og.dispose();
+                upperHalfCache.put(frame, out);
+                return out;
+            }
+        }
+
+        private static final Rectangle RECEPTION_DESK = new Rectangle(530, 352, 140, 30);   // counter in front of the receptionist
+        private static final int RECEPTION_BACK_Y = 328;                                     // top of the unit behind her
+
         private void renderReceptionist(Graphics2D g) {
+            ReceptionistData rec = null;
+            for (ReceptionistData r : receptionists) if (r.floor == currentFloor && r.ward == currentWard()) rec = r;
+            if (rec == null) return;
+            Rectangle d = RECEPTION_DESK;
+            Color accent = new Color(110, 170, 230);
+
+            // unit behind her with two monitors (covers the old art desk so it all matches)
+            int bx = d.x + 2, by = RECEPTION_BACK_Y, bw = d.width - 4;
+            pxBox(g, bx, by, bw, 28, new Color(44, 60, 74));
+            g.setColor(new Color(30, 42, 54));
+            g.fillRect(bx, by + 18, bw, 10);
+            g.setColor(new Color(110, 134, 150));
+            g.fillRect(bx, by + 16, bw, 2);
+            for (int side = 0; side < 2; side++) {
+                int mx = side == 0 ? bx + 10 : bx + bw - 34;
+                pxBox(g, mx, by + 2, 24, 13, new Color(18, 28, 38));
+                g.setColor(new Color(60, 190, 190, 200));
+                g.fillRect(mx + 2, by + 4, 20, 9);
+                g.setColor(new Color(160, 240, 235));
+                g.fillRect(mx + 4, by + 6, 10, 1);
+                g.fillRect(mx + 4, by + 9, 14, 1);
+            }
+
+            // the receptionist, partly hidden by the counter
             BufferedImage frame = null;
             if (receptionistFrames != null && receptionistFrames.length > 0) {
                 frame = receptionistFrames[(int) ((System.nanoTime() / 450_000_000L) % receptionistFrames.length)];
             }
-            int x = (int) RECEPTION_X, y = (int) RECEPTION_Y;
+            int cx = (int) rec.posX + PLAYER_WIDTH / 2;
             if (frame != null) {
-                drawAnimatedFrame(g, frame, x, y, 56);
-            } else if (doctorSheet != null) {
-                drawCharacterSprite(g, doctorSheet, x, y, 56);
+                int h = 56;
+                int w = Math.max(1, (int) Math.round(h * frame.getWidth() / (double) frame.getHeight()));
+                g.drawImage(frame, cx - w / 2, d.y + 16 - h, w, h, null);
             } else {
-                renderCharacterBadge(g, x, y, new Color(110, 170, 230), "Receptionist", "REC");
+                renderCharacterBadge(g, (int) rec.posX, (int) rec.currentY, new Color(110, 170, 230), "Receptionist", "REC");
             }
-            drawEntityLabel(g, "Receptionist F" + currentFloor, x + PLAYER_WIDTH / 2, y + 62, new Color(200, 225, 250));
+
+            // counter
+            pxBox(g, d.x, d.y, d.width, d.height, new Color(38, 52, 66));
+            g.setColor(new Color(166, 188, 202));
+            g.fillRect(d.x, d.y, d.width, 8);
+            g.setColor(new Color(214, 230, 240));
+            g.fillRect(d.x, d.y, d.width, 2);
+            g.setColor(new Color(96, 118, 134));
+            g.fillRect(d.x, d.y + 8, d.width, 2);
+            g.setColor(new Color(24, 34, 44));
+            for (int x = d.x + 46; x < d.x + d.width; x += 46) g.fillRect(x, d.y + 10, 1, d.height - 10);
+            g.setColor(new Color(accent.getRed() / 2, accent.getGreen() / 2, accent.getBlue() / 2));
+            g.fillRect(d.x + 2, d.y + d.height - 3, d.width - 4, 2);
+            g.setColor(new Color(236, 214, 120));                                   // bell + paperwork on the counter
+            g.fillRect(d.x + 14, d.y - 4, 8, 4);
+            g.setColor(new Color(232, 236, 238));
+            g.fillRect(d.x + d.width - 30, d.y - 4, 14, 4);
+            g.setColor(new Color(186, 196, 204));
+            g.fillRect(d.x + d.width - 30, d.y - 1, 14, 1);
+
+            // name plate on the front of the counter
+            g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 10));
+            String plate = "RECEPTION  ·  " + nameOf(rec).toUpperCase();
+            int pw = g.getFontMetrics().stringWidth(plate) + 12;
+            int px = d.x + (d.width - pw) / 2;
+            pxBox(g, px, d.y + 12, pw, 12, new Color(22, 33, 45));
+            g.setColor(new Color(150, 182, 206));
+            g.drawString(plate, px + 6, d.y + 22);
+            g.setColor(accent);
+            g.fillRect(px + pw - 5, d.y + 16, 3, 3);
         }
 
-        /** Talking to the receptionist gives a quick report on the floor you are standing on. */
-        private void receptionistReport() {
-            int here = 0, needCare = 0;
+        private String floorReportText() {
+            int here = 0, needCare = 0, critical = 0;
             for (PatientData p : patients) {
-                if (p.isInside && p.floor == currentFloor && !p.arriving) {
+                if (p.isInside && p.floor == currentFloor && p.ward == currentWard() && !p.arriving) {
                     here++;
                     if (!p.need.equals("HEALTHY")) needCare++;
+                    if (isCritical(p)) critical++;
                 }
             }
-            String msg = "Receptionist: Floor " + currentFloor + " has " + here + " patient" + (here == 1 ? "" : "s")
-                    + (needCare > 0 ? ", " + needCare + " need care." : ", all doing fine.")
-                    + "  " + patients.size() + " residents in total.";
+            return "Ward " + (currentWard() + 1) + ", floor " + currentFloor + " has " + here + " patient" + (here == 1 ? "" : "s")
+                    + (needCare > 0 ? ", " + needCare + " need care" : ", all doing fine")
+                    + (critical > 0 ? " (" + critical + " critical!)" : "")
+                    + ".  " + patients.size() + " residents in total.";
+        }
+
+        /** Walking up to the desk without a dialogue target (out of chat range): a quick report in the log. */
+        private void receptionistReport() {
+            String msg = "Receptionist: " + floorReportText();
             currentEvent = msg;
             addNotice(msg, new Color(132, 207, 228));
         }
@@ -1434,6 +2900,9 @@ public class Program {
             for (Rectangle wall : lowerBuildingWalls) {
                 if (player.intersects(wall)) return false;
             }
+            for (Rectangle prop : yardProps) {
+                if (player.intersects(prop)) return false;
+            }
             for (Rectangle buildingWall : buildingWalls) {
                 if (player.intersects(buildingWall)) return false;
             }
@@ -1454,7 +2923,7 @@ public class Program {
         }
 
         private void moveOverseer(int dirX, int dirY) {
-            if (storagePanelOpen || hirePanelOpen || pauseMenuOpen) return;
+            if (storagePanelOpen || hirePanelOpen || pauseMenuOpen || transitionActive() || cardOpen()) return;
             // Accumulate fractional speed (e.g. 2.5 px) and move by the whole pixels that have built up
             moveRemainderX += dirX * MOVE_SPEED;
             moveRemainderY += dirY * MOVE_SPEED;
@@ -1480,6 +2949,11 @@ public class Program {
                 // Restart the walk cycle on the first step so it always begins on frame 0
                 if (now - overseerLastMoveNanos > OVERSEER_WALK_HOLD_NANOS) overseerWalkStartNanos = now;
                 overseerLastMoveNanos = now;
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - lastStepSoundMillis > 270L) {
+                    lastStepSoundMillis = nowMs;
+                    playSound("step");
+                }
             }
         }
 
@@ -1506,6 +2980,7 @@ public class Program {
         }
 
         private void interactWithLocation() {
+            if (transitionActive() || cardOpen()) return;
             Rectangle playerBounds = actorBoundsAt(overseerX, overseerY);
             if (hirePanelOpen) {
                 hirePanelKey(KeyEvent.VK_E);
@@ -1517,7 +2992,7 @@ public class Program {
             }
             NavActor chatPartner = findTalkTarget();
             if (chatPartner != null) {           // someone is right here: talk to them
-                if (System.currentTimeMillis() - talkClosedMillis > 500L) openTalk(chatPartner);
+                openTalk(chatPartner);
                 return;
             }
             if (isStorageRoom()) {
@@ -1527,8 +3002,11 @@ public class Program {
             if (insideBuilding != null) {
                 if (playerBounds.intersects(indoorStairsUp)) {
                     if (currentFloor < 3) {
-                        currentFloor++;
-                        currentEvent = "Went UP to Floor " + currentFloor + " of " + insideBuilding + ".";
+                        final int upTo = currentFloor + 1;
+                        startTransition(insideBuilding, "GOING UP  -  FLOOR " + upTo, () -> {
+                            currentFloor = upTo;
+                            currentEvent = "Went UP to Floor " + currentFloor + " of " + insideBuilding + ".";
+                        });
                     } else {
                         currentEvent = "You are already on the top floor. Use the DOWN stairs (right) to go back down.";
                     }
@@ -1536,8 +3014,11 @@ public class Program {
                 }
                 if (playerBounds.intersects(indoorStairsDown)) {
                     if (currentFloor > 1) {
-                        currentFloor--;
-                        currentEvent = "Went DOWN to Floor " + currentFloor + " of " + insideBuilding + ".";
+                        final int downTo = currentFloor - 1;
+                        startTransition(insideBuilding, "GOING DOWN  -  FLOOR " + downTo, () -> {
+                            currentFloor = downTo;
+                            currentEvent = "Went DOWN to Floor " + currentFloor + " of " + insideBuilding + ".";
+                        });
                     } else {
                         currentEvent = "You are on the ground floor. Use the UP stairs (left), or the exit door at the bottom.";
                     }
@@ -1555,14 +3036,21 @@ public class Program {
                 return;
             }
             int entrance = nearbyBuildingEntrance(playerBounds);
+            int stand = nearbyToolStand(playerBounds);
             if (entrance >= 0) {
                 enterBuilding(buildingNames[entrance]);
+            } else if (stand >= 0) {
+                toggleTool(stand + 1);
             } else {
                 currentEvent = "Stand in front of a ward entrance and press [E].";
             }
         }
 
         private void enterBuilding(String buildingName) {
+            startTransition(buildingName, "ENTERING " + buildingName, () -> enterBuildingNow(buildingName));
+        }
+
+        private void enterBuildingNow(String buildingName) {
             insideBuilding = buildingName;
             currentFloor = 1;
             storagePanelOpen = false;
@@ -1585,35 +3073,177 @@ public class Program {
                 return;
             }
             if (insideBuilding != null) {
-                insideBuilding = null;
-                storagePanelOpen = false;
-                overseerX = 580;
-                overseerY = 420;
-                currentEvent = "Returned to compound grounds.";
+                startTransition("COMPOUND GROUNDS", "LEAVING " + insideBuilding, () -> {
+                    insideBuilding = null;
+                    storagePanelOpen = false;
+                    overseerX = 580;
+                    overseerY = 420;
+                    currentEvent = "Returned to compound grounds.";
+                });
+            }
+        }
+
+        // ---------- LOADING / TRANSITION SCREEN (falling viruses, like the main menu) ----------
+        private static final long TRANSITION_FADE_NANOS = 380_000_000L;
+        private static final long TRANSITION_HOLD_NANOS = 950_000_000L;
+        private static final String[] LOADING_TIPS = {
+                "Critical patients rest in bed - press 4 to bring a doctor to you.",
+                "Rain makes puddles: mop them before somebody slips.",
+                "Leaves pile up in the yard - sweep them with the broom.",
+                "Check your stock in the storage room (3rd building).",
+                "Guards stop runaways and escort them back to their ward.",
+                "Patients who play games together recover a little health.",
+                "Press Backspace to pause and save your progress."};
+        private long transitionStartNanos = 0L;
+        private boolean transitionActionDone = false;
+        private Runnable transitionAction = null;
+        private String transitionTitle = "", transitionSubtitle = "", transitionTip = "";
+        private BufferedImage virusLoadingTile;
+        private boolean virusLoadingTileTried = false;
+
+        private boolean transitionActive() {
+            return transitionStartNanos != 0L;
+        }
+
+        private void startTransition(String title, String subtitle, Runnable action) {
+            if (transitionActive()) return;
+            transitionTitle = title;
+            transitionSubtitle = subtitle;
+            transitionTip = LOADING_TIPS[(int) ((System.nanoTime() / 1_000_000L) % LOADING_TIPS.length)];
+            transitionAction = action;
+            transitionActionDone = false;
+            transitionStartNanos = System.nanoTime();
+            talkTarget = null;
+            storagePanelOpen = false;
+            hirePanelOpen = false;
+        }
+
+        /** Runs the queued change (enter / leave / stairs) once the screen is fully covered, then ends the transition. */
+        private void updateTransition() {
+            if (!transitionActive()) return;
+            long elapsed = System.nanoTime() - transitionStartNanos;
+            if (!transitionActionDone && elapsed >= TRANSITION_FADE_NANOS) {
+                transitionActionDone = true;
+                if (transitionAction != null) transitionAction.run();
+            }
+            if (elapsed >= TRANSITION_FADE_NANOS * 2 + TRANSITION_HOLD_NANOS) {
+                transitionStartNanos = 0L;
+                transitionAction = null;
+            }
+        }
+
+        private void renderTransition(Graphics2D g, int sw, int sh) {
+            if (!transitionActive()) return;
+            long elapsed = System.nanoTime() - transitionStartNanos;
+            long total = TRANSITION_FADE_NANOS * 2 + TRANSITION_HOLD_NANOS;
+            double cover;
+            if (elapsed < TRANSITION_FADE_NANOS) cover = elapsed / (double) TRANSITION_FADE_NANOS;
+            else if (elapsed > total - TRANSITION_FADE_NANOS) cover = Math.max(0, (total - elapsed) / (double) TRANSITION_FADE_NANOS);
+            else cover = 1.0;
+            double seconds = elapsed / 1_000_000_000.0;
+            double k = sh / 720.0;
+
+            Graphics2D t = (Graphics2D) g.create();
+            try {
+                t.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+                t.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                t.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (float) Math.max(0, Math.min(1, cover))));
+                t.setColor(new Color(28, 8, 10));
+                t.fillRect(0, 0, sw, sh);
+                if (!virusLoadingTileTried) {
+                    virusLoadingTileTried = true;
+                    virusLoadingTile = loadImage("/menu_virus_bg.png");
+                }
+                if (virusLoadingTile != null) {
+                    double sc = (double) sw / virusLoadingTile.getWidth();
+                    int tw = (int) Math.ceil(virusLoadingTile.getWidth() * sc), th = (int) Math.ceil(virusLoadingTile.getHeight() * sc);
+                    double fall = (System.nanoTime() / 1e9 * 0.07 * sh) % th;
+                    for (double y = fall - th; y < sh; y += th) {
+                        t.drawImage(virusLoadingTile, 0, (int) Math.floor(y), tw + 1, th + 1, null);
+                    }
+                }
+                t.setPaint(new java.awt.RadialGradientPaint(sw / 2f, sh / 2f, Math.max(sw, sh) * 0.62f,
+                        new float[]{0f, 1f}, new Color[]{new Color(10, 3, 5, 120), new Color(6, 2, 3, 225)}));
+                t.fillRect(0, 0, sw, sh);
+
+                // animated title
+                int size = (int) (58 * k);
+                t.setFont(new Font(Font.MONOSPACED, Font.BOLD, size));
+                FontMetrics fm = t.getFontMetrics();
+                String[] words = {"QUARANTINE", "HAVEN"};
+                for (int w = 0; w < words.length; w++) {
+                    int wordW = fm.stringWidth(words[w]);
+                    int cx = (sw - wordW) / 2;
+                    int baseY = (int) (sh * 0.36) + (int) (w * size * 1.0);
+                    for (int i = 0; i < words[w].length(); i++) {
+                        String letter = String.valueOf(words[w].charAt(i));
+                        int bob = (int) Math.round(Math.sin(seconds * 3.0 + i * 0.55 + w * 1.4) * size * 0.05);
+                        double pulse = 0.5 + 0.5 * Math.sin(seconds * 2.2 - i * 0.45 - w * 2);
+                        t.setColor(new Color(10, 3, 4, 200));
+                        t.drawString(letter, cx + 3, baseY + bob + 4);
+                        t.setColor(new Color(214, 48, 52, (int) (30 + 60 * pulse)));
+                        t.drawString(letter, cx - 2, baseY + bob);
+                        t.drawString(letter, cx + 2, baseY + bob);
+                        t.setColor(new Color(244, (int) (237 - 70 * pulse), (int) (217 - 90 * pulse)));
+                        t.drawString(letter, cx, baseY + bob);
+                        cx += fm.stringWidth(letter);
+                    }
+                }
+
+                // "ENTERING ..." + animated dots
+                int dots = (int) (seconds * 3.0) % 4;
+                String sub = transitionSubtitle + ".".repeat(dots);
+                t.setFont(new Font("SansSerif", Font.BOLD, (int) (22 * k)));
+                FontMetrics sf = t.getFontMetrics();
+                int subY = (int) (sh * 0.36) + (int) (size * 1.0) + (int) (58 * k);
+                t.setColor(new Color(255, 186, 99));
+                t.drawString(transitionSubtitle, (sw - sf.stringWidth(transitionSubtitle + "...")) / 2, subY);
+                t.setColor(new Color(255, 186, 99));
+                t.drawString(".".repeat(dots), (sw - sf.stringWidth(transitionSubtitle + "...")) / 2 + sf.stringWidth(transitionSubtitle), subY);
+
+                // loading bar
+                double progress = Math.min(1.0, Math.max(0.0, (elapsed - TRANSITION_FADE_NANOS * 0.5) / (double) (TRANSITION_HOLD_NANOS + TRANSITION_FADE_NANOS)));
+                int barW = (int) (360 * k), barH = (int) (10 * k);
+                int barX = (sw - barW) / 2, barY = subY + (int) (26 * k);
+                t.setColor(new Color(10, 3, 5, 220));
+                t.fillRoundRect(barX, barY, barW, barH, barH, barH);
+                t.setPaint(new GradientPaint(barX, barY, new Color(214, 48, 52), barX + barW, barY, new Color(244, 153, 75)));
+                t.fillRoundRect(barX, barY, (int) (barW * progress), barH, barH, barH);
+                t.setColor(new Color(120, 44, 48));
+                t.drawRoundRect(barX, barY, barW, barH, barH, barH);
+
+                // tip
+                t.setFont(new Font("SansSerif", Font.PLAIN, (int) (14 * k)));
+                FontMetrics tf = t.getFontMetrics();
+                String tip = "TIP  -  " + transitionTip;
+                t.setColor(new Color(228, 218, 200));
+                t.drawString(tip, (sw - tf.stringWidth(tip)) / 2, (int) (sh * 0.9));
+            } finally {
+                t.dispose();
             }
         }
 
         private void assignTaskToNearestStaff(int taskType) {
             if (taskType >= 0 && taskType < tutTaskPressed.length) tutTaskPressed[taskType] = true;
             if (taskType == 1) {
-                if (food >= 20 && water >= 20) {
-                    food -= 20;
-                    water -= 20;
+                if (food >= 8 && water >= 8) {
+                    food -= 8;
+                    water -= 8;
                     score += 25;
                     currentEvent = "Rations distributed!";
                 } else {
                     currentEvent = "Action Failed: Low reserves.";
                 }
             } else if (taskType == 2) {
-                if (medicine >= 15) {
-                    medicine -= 15;
+                if (medicine >= 6) {
+                    medicine -= 6;
                     score += 30;
                     currentEvent = "Medical treatments applied!";
                 } else {
                     currentEvent = "Action Failed: No medicine left.";
                 }
             } else if (taskType == 3) {
-                if (materials >= 10 && waste > 0) {
+                if (materials >= 5 && waste > 0) {
                     GuardData nearestGuard = null;
                     double minDst = Double.MAX_VALUE;
                     for (GuardData g : guards) {
@@ -1628,50 +3258,15 @@ public class Program {
                         currentEvent = "Action Failed: No free guard right now.";
                         return;
                     }
-                    materials -= 10;
+                    materials -= 5;
                     waste = Math.max(0, waste - 15);
                     score += 20;
                     nearestGuard.taskState = 2;
                     resetNav(nearestGuard.nav);
                     currentEvent = "Guard sent to the storage building to collect the trash!";
                 } else {
-                    currentEvent = "Action Failed: Requires 10 Materials or 0 Waste.";
+                    currentEvent = "Action Failed: Requires 5 Materials or 0 Waste.";
                 }
-            }
-        }
-
-        private void dispatchDoctorToNeedyPatient() {
-            tutDoctorPressed = true;
-            PatientData needyPatient = null;
-            for (PatientData p : patients) {
-                if (!p.need.equals("HEALTHY")) {
-                    needyPatient = p;
-                    break;
-                }
-            }
-            if (needyPatient == null) {
-                currentEvent = "All patients are currently healthy!";
-                return;
-            }
-            DoctorData nearestDoc = null;
-            double minDst = Double.MAX_VALUE;
-            for (DoctorData d : doctors) {
-                if (d.state == 0) {
-                    double dst = Math.hypot(d.posX - needyPatient.posX, d.currentY - needyPatient.currentY);
-                    if (dst < minDst) {
-                        minDst = dst;
-                        nearestDoc = d;
-                    }
-                }
-            }
-            if (nearestDoc != null) {
-                nearestDoc.state = 1;
-                nearestDoc.targetPatient = needyPatient;
-                nearestDoc.targetX = needyPatient.posX;
-                nearestDoc.targetY = needyPatient.currentY;
-                currentEvent = "Doctor dispatched to patient!";
-            } else {
-                currentEvent = "No free doctors available.";
             }
         }
 
@@ -1773,6 +3368,9 @@ public class Program {
             for (Rectangle wall : lowerBuildingWalls) {
                 if (rect.intersects(wall)) return true;
             }
+            for (Rectangle prop : yardProps) {
+                if (rect.intersects(prop)) return true;
+            }
             return rect.intersects(bottomWallLeft) || rect.intersects(bottomWallRight) || rect.intersects(gateWall) ||
                     rect.intersects(leftWall) || rect.intersects(rightFence);
         }
@@ -1800,7 +3398,16 @@ public class Program {
                 }
 
                 float nextX = car.x + (car.movingRight ? 1 : -1) * ROAD_TRAFFIC_SPEED * deltaSeconds;
+                if (car.pickup) {
+                    if (car.pickupState == 1) nextX = car.x;                                  // parked at the gate
+                    else if (car.pickupState == 0 && nextX >= car.stopX) nextX = car.stopX;   // never overshoots the stop
+                }
                 if (roadTrafficPositionIsClear(car, nextX)) car.x = nextX;
+                if (car.pickup && car.pickupState == 0 && car.x >= car.stopX - 0.5f) {
+                    car.pickupState = 1;
+                    car.waitSince = nowMillis;
+                }
+                if (car.pickup && car.pickupState == 1 && nowMillis - car.waitSince > 25_000L) car.pickupState = 2;   // nobody came: drive on
 
                 if (car.hire && !hireDelivered && car.x + car.width / 2f >= HIRE_DROP_OFF_X) {
                     deliverHire();
@@ -1833,6 +3440,54 @@ public class Program {
                 if (nextX < other.x + other.width && nextX + movingCar.width > other.x) return false;
             }
             return true;
+        }
+
+        /** A taxi joins the upper lane at the left edge and parks in front of the gate. Null if the road is not free right now. */
+        private RoadTrafficCar spawnPickupCar() {
+            if (supplyTruckActive || garbageTruckActive || roadCarSprites == null) return null;
+            for (RoadTrafficCar r : roadTraffic) if (r.pickup && r.pickupState < 2) return null;     // one taxi at a time
+            BufferedImage sprite = null;
+            int n = Math.max(1, roadCarSprites.length - 1);                                          // the last sprite is the recruitment van
+            for (int tries = 0; sprite == null && tries < 8; tries++) sprite = roadCarSprites[roadTrafficRandom.nextInt(n)];
+            if (sprite == null) return null;
+            int carWidth = Math.max(1, (int) Math.round(ROAD_CAR_HEIGHT * sprite.getWidth() / (double) sprite.getHeight()));
+            for (RoadTrafficCar existing : roadTraffic) {
+                if (existing.laneY == ROAD_LANE_UPPER_Y && existing.movingRight && existing.x < carWidth + ROAD_CAR_SPAWN_GAP) return null;
+            }
+            RoadTrafficCar car = new RoadTrafficCar();
+            car.x = 0;
+            car.width = carWidth;
+            car.laneY = ROAD_LANE_UPPER_Y;
+            car.movingRight = true;
+            car.sprite = sprite;
+            car.pickup = true;
+            car.pickupState = 0;
+            car.stopX = GATE_MOUTH_X + PLAYER_WIDTH / 2f - carWidth / 2f;     // the door lines up with the gate opening
+            car.animOffsetNanos = (long) roadTrafficRandom.nextInt(1000) * 1_000_000L;
+            roadTraffic.add(car);
+            return car;
+        }
+
+        // ---------- GATE (slides open for people going in or out) ----------
+        private float gateOpen = 0f;                 // 0 = shut, 1 = fully open
+        private long lastGateNanos = System.nanoTime();
+        private static final int GATE_LEAF_FROM = 588, GATE_LEAF_TO = 868, GATE_SLIDE = 132;
+        private BufferedImage gateLeafLeft, gateLeafRight;
+
+        private void updateGate() {
+            long now = System.nanoTime();
+            float dt = Math.min(0.1f, Math.max(0f, (now - lastGateNanos) / 1_000_000_000f));
+            lastGateNanos = now;
+            boolean want = false;
+            for (PatientData p : patients) if (p.arriving || p.exiting) { want = true; break; }
+            if (!want) for (RoadTrafficCar c : roadTraffic) if (c.pickup && c.pickupState == 1) { want = true; break; }
+            if (!want) {                                  // someone is waiting at the gate and the wait is over (taxi there, or gave up waiting)
+                long nowMs = System.currentTimeMillis();
+                for (PatientData p : patients) {
+                    if (p.leaving && p.pickupWaitSince > 0L && nowMs - p.pickupWaitSince > 25_000L) { want = true; break; }
+                }
+            }
+            gateOpen = want ? Math.min(1f, gateOpen + dt * 1.8f) : Math.max(0f, gateOpen - dt * 1.8f);
         }
 
         /** The recruitment van joins the upper lane at the left edge as soon as there is a gap in the traffic. */
@@ -1876,7 +3531,11 @@ public class Program {
             if (hireDelivered) return;
             hireDelivered = true;
             if (hiredRoleName.equals("Doctor")) {
-                doctors.add(new DoctorData(580, 480, true, 1));
+                DoctorData newDoc = new DoctorData(580, 480, true, 1);
+                int inWard0 = 0, inWard1 = 0;
+                for (DoctorData od : doctors) { if (od.ward == 1) inWard1++; else inWard0++; }
+                newDoc.ward = inWard1 < inWard0 ? 1 : 0;      // new hires go to the ward with fewer doctors
+                doctors.add(newDoc);
             } else {
                 GuardData newGuard = new GuardData(600, 440);
                 newGuard.flashlightAngle = Math.PI / 2;
@@ -1915,9 +3574,13 @@ public class Program {
         }
 
         private void updateGameLoop() {
-            if (pauseMenuOpen) return;      // paused: the whole shelter is frozen
+            updateTransition();
+            updateAmbient();
+            updateMusic();
+            if (pauseMenuOpen || endScreenOpen || cardOpen()) return;      // paused / run over / reading a card: the whole shelter is frozen
+            unstickOverseer();
             if (talkTarget != null && (!talkableNow(talkTarget)
-                    || !(patients.contains(talkTarget) || doctors.contains(talkTarget) || guards.contains(talkTarget)))) {
+                    || !(patients.contains(talkTarget) || doctors.contains(talkTarget) || guards.contains(talkTarget) || receptionists.contains(talkTarget)))) {
                 closeTalk();                // they left, or the overseer walked away / changed floor
             }
             if (System.currentTimeMillis() - lastAutosaveMillis > 45_000L) {
@@ -1925,7 +3588,9 @@ public class Program {
                 saveGame();
             }
             updateRoadTraffic();
+            updateGate();
             updatePedestrians();
+            updateWeather();
             updateTutorial();
 
             List<PatientData> deadPatients = new ArrayList<>();
@@ -1934,20 +3599,33 @@ public class Program {
                     // arriving / discharged patients stay out of the sickness cycle
                 } else if (p.need.equals("HEALTHY")) {
                     if (!tutorialActive) {   // the tutorial controls when someone gets sick
-                        int baseThreshold = 25000;
-                        int sicknessThreshold = Math.max(6000, baseThreshold - ((day - 1) * 4000));
-                        if (System.currentTimeMillis() - p.needTimer > sicknessThreshold + p.rand.nextInt(8000)) {
+                        int sicknessThreshold = p.vip ? sicknessBaseMillis() / 2 : sicknessBaseMillis();   // ~110-140 s between illnesses on day 1, ~55-85 s by day 20
+                        if (System.currentTimeMillis() - p.needTimer > sicknessThreshold + p.rand.nextInt(30000)) {
                             p.needTimer = System.currentTimeMillis();
                             String[] needsList = {"HUNGRY", "THIRSTY", "SICK"};
                             p.need = needsList[p.rand.nextInt(needsList.length)];
                         }
                     }
                 } else if (!tutorialActive) {   // no one gets worse while you are still learning
-                    p.hp -= 0.05f;
+                    float decay = p.lyingDown ? needDecay() * LYING_DECAY_FACTOR : needDecay();
+                    if (priorityWard >= 0 && p.ward != priorityWard) decay *= 1.4f;      // outbreak: the other ward is neglected today
+                    p.hp -= decay;
+                    if (day <= 2 && p.hp < 6f) p.hp = 6f;                                 // nobody dies in the first two days
                     if (p.hp <= 0) {
                         deadPatients.add(p);
                         score -= 100;
                     }
+                }
+                if (isCritical(p)) {
+                    if (!p.criticalNotified) {
+                        p.criticalNotified = true;
+                        String cm = nameOf(p) + " is in CRITICAL condition! Press 4 to call a doctor.";
+                        currentEvent = cm;
+                        addNotice(cm, new Color(240, 110, 95));
+                        playSound("alert");
+                    }
+                } else {
+                    p.criticalNotified = false;
                 }
                 updatePatientMovement(p);
             }
@@ -1957,8 +3635,8 @@ public class Program {
             }
 
             if (!deadPatients.isEmpty()) {
+                for (PatientData dp : deadPatients) recordDeath(dp);
                 patients.removeAll(deadPatients);
-                currentEvent = "WARNING: A patient died due to neglect! Score penalty applied (-100).";
             }
 
             for (DoctorData d : doctors) {
@@ -1969,10 +3647,19 @@ public class Program {
                 updateGuard(g);
             }
 
+            checkRunEnd();
             long currentTime = System.currentTimeMillis();
             if (currentTime - lastTickTime >= 1000) {
                 lastTickTime = currentTime;
                 runStorageAutoRestock();
+                checkLowSupplies();
+                if (lateTruckPending && secondsRemaining <= 110) {            // the delayed truck finally arrives
+                    lateTruckPending = false;
+                    deliverSupplies(1.0f, "The late supply truck");
+                    supplyTruckActive = true;
+                    supplyTruckPosX = -getArrivalTruckWidth(supplyTruckSprite);
+                }
+                if (runawayAtSeconds >= 0 && secondsRemaining <= runawayAtSeconds && !tutorialActive) fireRunawayEvent();
                 if (secondsRemaining > 0) {
                     secondsRemaining--;
                 } else {
@@ -2222,6 +3909,11 @@ public class Program {
          * Returns true only when the actor has reached the final destination.
          */
         private boolean travelTo(NavActor a, boolean targetInside, int targetFloor, float tx, float ty, float speed) {
+            return travelTo(a, targetInside, targetFloor, a.ward, tx, ty, speed);
+        }
+
+        /** Same, but the destination is inside a particular ward building (0 or 1). */
+        private boolean travelTo(NavActor a, boolean targetInside, int targetFloor, int targetWard, float tx, float ty, float speed) {
             ensureNavGrids();
             placeActor(a);
             NavAgent nav = a.nav;
@@ -2229,7 +3921,8 @@ public class Program {
 
             float gx = tx, gy = ty;
             int portal = PORTAL_NONE;
-            if (a.isInside == targetInside) {
+            boolean wrongWard = a.isInside && targetInside && a.ward != targetWard;
+            if (a.isInside == targetInside && !wrongWard) {
                 if (a.isInside && a.floor != targetFloor) {
                     boolean up = targetFloor > a.floor;
                     gx = up ? STAIRS_UP_GOAL_X : STAIRS_DOWN_GOAL_X;
@@ -2237,7 +3930,7 @@ public class Program {
                     portal = up ? PORTAL_STAIRS_UP : PORTAL_STAIRS_DOWN;
                 }
             } else if (!a.isInside) {
-                gx = nearestDoorX(a.posX);
+                gx = targetWard == 1 ? door2X : door1X;
                 gy = door1Y;
                 portal = PORTAL_DOOR_IN;
             } else if (a.floor != 1) {
@@ -2259,6 +3952,7 @@ public class Program {
             switch (portal) {
                 case PORTAL_DOOR_IN:
                     a.isInside = true;
+                    a.ward = targetWard;
                     a.floor = 1;
                     a.posX = 584;
                     a.currentY = 620;
@@ -2276,7 +3970,7 @@ public class Program {
                     return false;
                 case PORTAL_EXIT:
                     a.isInside = false;
-                    a.posX = randomDoorX();
+                    a.posX = a.ward == 1 ? door2X : door1X;
                     a.currentY = door1Y + 30;
                     resetNav(nav);
                     return false;
@@ -2288,7 +3982,7 @@ public class Program {
         // ---------- GUARDS ----------
         // Trash run: walk to the door of building 3, go in and bag the trash, carry it out to the pile
         private static final float TRASH_DOOR_X = 598f, TRASH_DOOR_Y = 348f;
-        private static final float TRASH_PILE_X = 320f, TRASH_PILE_Y = 440f;
+        private static final float TRASH_PILE_X = 450f, TRASH_PILE_Y = 440f;   // clear of the mop & broom stands (x 322-368)
         private static final long STORAGE_COLLECT_MILLIS = 4500L;
 
         private void updateGuard(GuardData g) {
@@ -2308,6 +4002,8 @@ public class Program {
             }
             ensureNavGrids();
             placeActor(g);
+
+            if (g.taskState == 0 && g.duty != 0 && g.escortTarget == null) pickCleanJob(g);
 
             float goalX, goalY;
             if (g.taskState == 2) {
@@ -2344,6 +4040,40 @@ public class Program {
                     return;
                 }
                 if (g.taskState == 7 && gap <= 20) return;   // walking alongside: let the resident lead
+            } else if (g.taskState == 8 || g.taskState == 9) {
+                Object ct = g.cleanTarget;
+                boolean valid = ct != null && (g.taskState == 8 ? puddles.contains(ct) : leafPiles.contains(ct));
+                if (!valid) {
+                    g.cleanTarget = null;
+                    g.cleanStartMillis = 0L;
+                    g.taskState = 0;
+                    g.roamPicked = false;
+                    resetNav(g.nav);
+                    return;
+                }
+                goalX = (g.taskState == 8 ? ((Puddle) ct).x : ((LeafPile) ct).x) - 13f;
+                goalY = (g.taskState == 8 ? ((Puddle) ct).y : ((LeafPile) ct).y) - 26f;
+                if (Math.abs(g.posX - goalX) <= 8f && Math.abs(g.currentY - goalY) <= 8f) {
+                    long workNow = System.currentTimeMillis();
+                    if (g.cleanStartMillis == 0L) g.cleanStartMillis = workNow;
+                    if (workNow - g.cleanStartMillis >= 1400L) {            // done scrubbing / sweeping
+                        if (g.taskState == 8) {
+                            puddles.remove(ct);
+                            score += 5;
+                        } else {
+                            LeafPile done = (LeafPile) ct;
+                            leafPiles.remove(done);
+                            score += 2 * done.count;
+                        }
+                        g.cleanTarget = null;
+                        g.cleanStartMillis = 0L;
+                        g.taskState = 0;
+                        g.roamPicked = false;
+                        resetNav(g.nav);
+                    }
+                    return;
+                }
+                g.cleanStartMillis = 0L;
             } else {
                 if (!g.roamPicked || System.currentTimeMillis() - g.roamTimer > 7000) {
                     g.roamPicked = true;
@@ -2367,6 +4097,8 @@ public class Program {
                 if (g.carrying) stackedTrashCount++;   // can't reach the pile: dump it where he stands
                 g.carrying = false;
                 g.escortTarget = null;
+                g.cleanTarget = null;
+                g.cleanStartMillis = 0L;
                 g.taskState = 0; // unreachable job: drop it instead of pushing against a wall
                 g.roamPicked = false;
                 resetNav(g.nav);
@@ -2418,6 +4150,7 @@ public class Program {
             boolean startInside = p.isInside;
             int startFloor = p.floor;
             updatePatientMovementLogic(p);
+            if (!p.isInside && !puddles.isEmpty() && (p.posX != startX || p.currentY != startY)) checkPuddleSlip(p, System.currentTimeMillis());
 
             // Facing / animation state (ignore door and stairs hops, which move the patient instantly)
             if (p.isInside != startInside || p.floor != startFloor) return;
@@ -2444,7 +4177,7 @@ public class Program {
             GuardData best = null;
             double bestDist = Double.MAX_VALUE;
             for (GuardData g : guards) {
-                if (g.taskState != 0 || g.inStorage || g.escortTarget != null) continue;
+                if ((g.taskState != 0 && g.taskState != 8 && g.taskState != 9) || g.inStorage || g.escortTarget != null) continue;
                 double d = Math.hypot(g.posX - p.posX, g.currentY - p.currentY);
                 if (d < bestDist) {
                     bestDist = d;
@@ -2453,6 +4186,8 @@ public class Program {
             }
             if (best == null) return false;
             best.escortTarget = p;
+            best.cleanTarget = null;
+            best.cleanStartMillis = 0L;
             best.taskState = 6;
             best.roamPicked = false;
             resetNav(best.nav);
@@ -2460,25 +4195,305 @@ public class Program {
             return true;
         }
 
-        private boolean isRoomTaken(int floor, int room, PatientData except) {
+        // ---------- CRITICAL CONDITION, BED REST + SOCIAL ACTIVITIES ----------
+        private static final float CRITICAL_HP = 30f;          // sick AND this weak = needs intensive care
+        private static final float REST_HP_LOW = 40f;          // this weak: go to your own bed and lie down
+        private static final float REST_HP_DONE = 75f;         // ...until you're back up to this
+        private static final float REST_HEAL_PER_TICK = 0.025f;
+        private static final String[] GAME_NAMES = {"Chess", "Cards", "Ball toss", "Chat", "Basketball"};
+        private static final String[][] GAME_LINES = {
+                {"Your move.", "Hmm... let me think.", "Check!", "Careful with that knight."},
+                {"Read 'em and weep!", "Go fish?", "I fold.", "Deal again."},
+                {"Nice catch!", "Over here!", "Whoa, too high!", "Again!"},
+                {"Did you hear that?", "I miss home too.", "Tell me more.", "Ha, really?"},
+                {"Pass it here!", "Nice shot!", "Defence!", "Too easy!", "Game point!"}};
+        // the basketball court painted on map_bg2.png (world pixels): hoops at x 750 and x 1030, centre line at y 152
+        private static final float COURT_HOOP_LEFT_X = 752f, COURT_HOOP_RIGHT_X = 1030f, COURT_HOOP_Y = 152f;
+
+        private boolean basketballBusy() {
+            for (PatientData q : patients) if (q.playKind == 4 && q.playState != 0) return true;
+            return false;
+        }
+
+        private boolean isCritical(PatientData p) {
+            return !p.leaving && !p.arriving && !p.exiting && p.hp < CRITICAL_HP && !p.need.equals("HEALTHY");
+        }
+
+        private boolean freeToSocialise(PatientData p) {
+            return p != talkTarget && !p.leaving && !p.arriving && !p.exiting && !p.escaping && !p.escorted
+                    && !p.orderedToRoom && !p.resting && p.need.equals("HEALTHY") && p.canteenState == 0 && !isPatientBeingTended(p);
+        }
+
+        /** Looks for a free partner and sends both off to play something together. */
+        private boolean tryStartPlay(PatientData p, long nowMs) {
+            if (p.playState != 0 || nowMs < p.nextPlayMillis || !freeToSocialise(p)) return false;
+            PatientData partner = null;
+            double best = Double.MAX_VALUE;
+            for (PatientData q : patients) {
+                if (q == p || q.ward != p.ward || q.playState != 0 || nowMs < q.nextPlayMillis || !freeToSocialise(q)) continue;
+                double d = Math.hypot(q.posX - p.posX, q.currentY - p.currentY)
+                        + (q.isInside != p.isInside ? 400 : 0) + (q.floor != p.floor ? 200 : 0);
+                if (d < best) {
+                    best = d;
+                    partner = q;
+                }
+            }
+            if (partner == null) return false;
+            boolean outdoors = weather != WEATHER_RAIN && p.rand.nextBoolean();
+            boolean inside = !outdoors;
+            int floor = inside ? (p.isInside ? p.floor : 1) : 1;
+            boolean court = outdoors && !basketballBusy() && p.rand.nextInt(100) < 60;      // outdoor games are often basketball
+            int kind = court ? 4 : p.rand.nextInt(GAME_NAMES.length - 1);
+            float[] spot = court ? new float[]{790f + p.rand.nextInt(50), 150f + p.rand.nextInt(12)}
+                    : outdoors ? randomSpot(p.rand, false, 200, 700, 350, 100)
+                    : randomSpot(p.rand, true, INDOOR_ROAM_X, INDOOR_ROAM_W - 60, INDOOR_ROAM_Y, INDOOR_ROAM_H);
+            if (collidesIn(inside, spot[0], spot[1])) return false;
+            float gap = court ? 80f : 38f;
+            float partnerX = spot[0] + gap;
+            boolean partnerRight = true;
+            if (collidesIn(inside, partnerX, spot[1])) {
+                partnerX = spot[0] - gap;
+                partnerRight = false;
+                if (collidesIn(inside, partnerX, spot[1])) return false;
+            }
+            p.playPartner = partner;
+            partner.playPartner = p;
+            p.playHost = true;
+            partner.playHost = false;
+            p.playKind = kind;
+            partner.playKind = kind;
+            p.playInside = inside;
+            partner.playInside = inside;
+            p.playFloor = floor;
+            partner.playFloor = floor;
+            p.playX = spot[0];
+            p.playY = spot[1];
+            partner.playX = partnerX;
+            partner.playY = spot[1];
+            p.playFacing = partnerRight ? FACE_RIGHT : FACE_LEFT;
+            partner.playFacing = partnerRight ? FACE_LEFT : FACE_RIGHT;
+            p.playState = 1;
+            partner.playState = 1;
+            p.playReady = false;
+            partner.playReady = false;
+            p.playStartMillis = nowMs;
+            partner.playStartMillis = nowMs;
+            return true;
+        }
+
+        private void resetPlay(PatientData x, long now) {
+            x.playState = 0;
+            x.playPartner = null;
+            x.playReady = false;
+            x.playHost = false;
+            x.roamTimer = now;
+        }
+
+        private void endPlay(PatientData p, boolean completed) {
+            PatientData q = p.playPartner;
+            int kind = p.playKind;
+            long now = System.currentTimeMillis();
+            resetPlay(p, now);
+            if (q != null && q.playPartner == p) resetPlay(q, now);
+            p.nextPlayMillis = now + (completed ? 45_000L + p.rand.nextInt(40_000) : 15_000L);
+            if (q != null) q.nextPlayMillis = p.nextPlayMillis;
+            if (completed && q != null) {
+                p.hp = Math.min(100f, p.hp + 4f);
+                q.hp = Math.min(100f, q.hp + 4f);
+                score += 4;
+                addNotice(nameOf(p) + " and " + nameOf(q) + (kind == 3 ? " had a nice chat." : " finished a game of "
+                        + GAME_NAMES[kind].toLowerCase() + ".") + "  +4 HP each", new Color(132, 214, 165));
+            }
+        }
+
+        /** Returns true while the patient is busy with a game (so the normal wandering is skipped). */
+        private boolean updatePlay(PatientData p, long nowMs) {
+            PatientData q = p.playPartner;
+            boolean broken = q == null || !patients.contains(q) || q.playPartner != p || !freeToSocialise(p)
+                    || !freeToSocialise(q) || (!p.playInside && weather == WEATHER_RAIN)
+                    || (p.playState == 1 && nowMs - p.playStartMillis > 50_000L);
+            if (broken) {
+                endPlay(p, false);
+                return false;
+            }
+            if (p.playState == 1) {
+                p.playReady = travelTo(p, p.playInside, p.playFloor, p.playX, p.playY, 0.9f);
+                if (p.playReady && q.playReady) {
+                    p.playState = 2;
+                    q.playState = 2;
+                    PatientData host = p.playHost ? p : q;
+                    host.playUntilMillis = nowMs + 20_000L + p.rand.nextInt(15_000);
+                }
+                return true;
+            }
+            p.facing = p.playFacing;
+            PatientData host = p.playHost ? p : q;
+            if (p.playHost && nowMs >= host.playUntilMillis) {
+                endPlay(p, true);
+                return false;
+            }
+            return true;
+        }
+
+        private void drawSpeechBubble(Graphics2D g, String text, int cx, int top) {
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            int w = g.getFontMetrics().stringWidth(text) + 14, h = 18;
+            int x = Math.max(6, Math.min(WORLD_WIDTH - w - 6, cx - w / 2));
+            g.setColor(new Color(250, 248, 240, 235));
+            g.fillRoundRect(x, top, w, h, 10, 10);
+            g.fillPolygon(new int[]{cx - 4, cx + 4, cx}, new int[]{top + h - 1, top + h - 1, top + h + 5}, 3);
+            g.setColor(new Color(60, 70, 80));
+            g.drawString(text, x + 7, top + 13);
+        }
+
+        private void drawTinyTable(Graphics2D g, int cx, int by) {
+            g.setColor(new Color(110, 78, 48));
+            g.fillRect(cx - 12, by + 8, 24, 3);
+            g.fillRect(cx - 10, by + 11, 3, 8);
+            g.fillRect(cx + 7, by + 11, 3, 8);
+        }
+
+        private void drawGameProp(Graphics2D g, PatientData p, PatientData q, double mx, double fy, long now) {
+            int cx = (int) Math.round(mx), by = (int) Math.round(fy) - 22;
+            switch (p.playKind) {
+                case 0:
+                    drawTinyTable(g, cx, by);
+                    for (int r = 0; r < 2; r++) {
+                        for (int c = 0; c < 4; c++) {
+                            g.setColor((r + c) % 2 == 0 ? new Color(240, 232, 214) : new Color(70, 52, 40));
+                            g.fillRect(cx - 10 + c * 5, by + 4 + r * 4, 5, 4);
+                        }
+                    }
+                    break;
+                case 1:
+                    drawTinyTable(g, cx, by);
+                    g.setColor(new Color(250, 250, 246));
+                    g.fillRect(cx - 9, by + 2, 7, 9);
+                    g.fillRect(cx + 1, by + 3, 7, 9);
+                    g.setColor(new Color(200, 50, 50));
+                    g.fillRect(cx - 7, by + 5, 3, 3);
+                    g.setColor(new Color(40, 40, 50));
+                    g.fillRect(cx + 3, by + 6, 3, 3);
+                    break;
+                case 2: {
+                    double t = (now % 1500L) / 1500.0;
+                    double tri = t < 0.5 ? t * 2 : (1 - t) * 2;
+                    double bx = (p.posX + PLAYER_WIDTH / 2.0) * (1 - tri) + (q.posX + PLAYER_WIDTH / 2.0) * tri;
+                    double byy = fy - 26 - Math.sin(tri * Math.PI) * 14;
+                    g.setColor(new Color(0, 0, 0, 50));
+                    g.fillOval((int) bx - 3, (int) fy - 3, 7, 3);
+                    g.setColor(new Color(236, 120, 60));
+                    g.fillOval((int) bx - 3, (int) byy - 3, 7, 7);
+                    break;
+                }
+                case 4: {       // basketball: pass, pass back, then a shot at the nearer hoop
+                    double t = (now % 3600L) / 3600.0;
+                    double ax = p.posX + PLAYER_WIDTH / 2.0, ay = fy - 30, bx2 = q.posX + PLAYER_WIDTH / 2.0, by2 = fy - 30;
+                    double hx = ax < (COURT_HOOP_LEFT_X + COURT_HOOP_RIGHT_X) / 2 ? COURT_HOOP_LEFT_X : COURT_HOOP_RIGHT_X;
+                    double x, y, f;
+                    if (t < 0.28) { f = t / 0.28; x = ax + (bx2 - ax) * f; y = ay + (by2 - ay) * f - Math.sin(f * Math.PI) * 10; }
+                    else if (t < 0.56) { f = (t - 0.28) / 0.28; x = bx2 + (ax - bx2) * f; y = by2 + (ay - by2) * f - Math.sin(f * Math.PI) * 10; }
+                    else if (t < 0.82) { f = (t - 0.56) / 0.26; x = ax + (hx - ax) * f; y = ay + (COURT_HOOP_Y - ay) * f - Math.sin(f * Math.PI) * 34; }
+                    else { f = (t - 0.82) / 0.18; x = hx + (ax - hx) * f; y = COURT_HOOP_Y + (ay - COURT_HOOP_Y) * f + Math.abs(Math.sin(f * Math.PI * 3)) * -8; }
+                    g.setColor(new Color(0, 0, 0, 50));
+                    g.fillOval((int) x - 4, (int) fy - 3, 8, 3);
+                    g.setColor(new Color(224, 112, 40));
+                    g.fillOval((int) x - 4, (int) y - 4, 9, 9);
+                    g.setColor(new Color(80, 40, 16));
+                    g.drawOval((int) x - 4, (int) y - 4, 9, 9);
+                    g.drawLine((int) x - 4, (int) y, (int) x + 4, (int) y);
+                    if (t >= 0.80 && t < 0.92) {
+                        g.setFont(new Font("SansSerif", Font.BOLD, 11));
+                        g.setColor(new Color(255, 232, 170));
+                        g.drawString("SWISH!", (int) hx - 18, (int) COURT_HOOP_Y - 18 - (int) ((t - 0.80) * 60));
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        /** Props + speech bubbles for the pairs that are playing (drawn after the patients). */
+        private void renderPatientGames(Graphics2D g, boolean indoors) {
+            long now = System.currentTimeMillis();
+            for (PatientData p : patients) {
+                if (!p.playHost || p.playState != 2 || p.playPartner == null) continue;
+                PatientData q = p.playPartner;
+                if (p.isInside != indoors || q.isInside != indoors) continue;
+                if (indoors && (p.floor != currentFloor || q.floor != currentFloor || p.ward != currentWard())) continue;
+                double mx = (p.posX + q.posX) / 2.0 + PLAYER_WIDTH / 2.0;
+                double fy = Math.max(p.currentY, q.currentY) + PLAYER_HEIGHT;
+                drawGameProp(g, p, q, mx, fy, now);
+                String[] lines = GAME_LINES[p.playKind];
+                long slot = now / 3200L;
+                PatientData speaker = slot % 2 == 0 ? p : q;
+                String line = lines[(int) ((slot / 2 + p.id) % lines.length)];
+                int top = Math.max(indoors ? 104 : (p.playKind == 4 ? 134 : 205), (int) speaker.currentY - 66);
+                drawSpeechBubble(g, line, (int) speaker.posX + PLAYER_WIDTH / 2, top);
+                drawEntityLabel(g, GAME_NAMES[p.playKind].toUpperCase(), (int) Math.round(mx), (int) fy + 14, new Color(255, 232, 170));
+            }
+        }
+
+        /** Centre of a bed in world pixels (measured from the ward artwork, which is 1024x534 stretched onto the 1200x720 world). */
+        private static float[] bedCenter(int room) {
+            double sx = WORLD_WIDTH / 1024.0, sy = WORLD_HEIGHT / 534.0;
+            int band;
+            double ix;
+            if (room < 7) { band = room; ix = 74; }
+            else if (room < 14) { band = room - 7; ix = 950.5; }
+            else if (room < 17) { band = room - 14; ix = 486; }
+            else { band = room - 17; ix = 582; }
+            return new float[]{(float) (ix * sx), (float) ((21.6 + 76.2 * band) * sy)};
+        }
+
+        private void drawLyingFrame(Graphics2D g, BufferedImage frame, int x, int y, PatientData p) {
+            int height = 52;
+            int width = Math.max(1, (int) Math.round(height * frame.getWidth() / (double) frame.getHeight()));
+            Graphics2D t = (Graphics2D) g.create();
+            t.translate(x + PLAYER_WIDTH / 2.0, y + 6);
+            t.rotate(p.roomIndex >= 7 && p.roomIndex < 14 ? -Math.PI / 2 : Math.PI / 2);   // head on the pillow: right beds have it on the left
+            t.drawImage(frame, -width / 2, -height / 2, width, height, null);
+            t.setColor(new Color(132, 172, 216, 190));       // blanket over the legs
+            t.fillRoundRect(-width / 2 - 1, 2, width + 2, height / 2 - 2, 8, 8);
+            t.setColor(new Color(214, 232, 250, 160));
+            t.drawLine(-width / 2 + 2, 7, width / 2 - 2, 7);
+            t.dispose();
+            int bob = (int) Math.round(Math.sin(System.currentTimeMillis() / 500.0) * 2);
+            g.setColor(new Color(235, 240, 255, 210));
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.drawString("z", x + 26, y - 8 + bob);
+            g.setFont(new Font("SansSerif", Font.BOLD, 14));
+            g.drawString("Z", x + 33, y - 18 - bob);
+        }
+
+        private boolean isRoomTaken(int ward, int floor, int room, PatientData except) {
             for (PatientData other : patients) {
-                if (other != except && other.roomIndex == room && other.roomFloor == floor) return true;
+                if (other != except && other.roomIndex == room && other.roomFloor == floor && other.ward == ward) return true;
             }
             return false;
         }
 
-        /** Gives a patient their own ward room: fills floor 1 first, then 2 and 3 (shares beds only if all are taken). */
+        /** Gives a patient their own bed in the emptier of the two wards: fills floor 1 first, then 2 and 3 (shares beds only if all are taken). */
         private void assignRoom(PatientData p) {
             if (p.roomIndex >= 0) return;
-            for (int floor = 1; floor <= 3; floor++) {
-                for (int room : WARD_ROOM_ORDER) {
-                    if (!isRoomTaken(floor, room, p)) {
-                        setPatientRoom(p, floor, room);
-                        return;
+            int[] count = new int[2];
+            for (PatientData o : patients) if (o != p && o.roomIndex >= 0) count[o.ward]++;
+            int first = count[1] < count[0] ? 1 : 0;
+            for (int t = 0; t < 2; t++) {
+                int ward = (first + t) % 2;
+                for (int floor = 1; floor <= 3; floor++) {
+                    for (int room : WARD_ROOM_ORDER) {
+                        if (!isRoomTaken(ward, floor, room, p)) {
+                            p.ward = ward;
+                            setPatientRoom(p, floor, room);
+                            return;
+                        }
                     }
                 }
             }
             int shared = (p.id - 1) % (3 * WARD_ROOM_ORDER.length);
+            p.ward = p.id % 2;
             setPatientRoom(p, shared / WARD_ROOM_ORDER.length + 1, WARD_ROOM_ORDER[shared % WARD_ROOM_ORDER.length]);
         }
 
@@ -2498,6 +4513,11 @@ public class Program {
         }
 
         private void sendPatientToDestination(PatientData p, boolean inside, int floor, float[] spot) {
+            if (!inside && weather == WEATHER_RAIN) {
+                inside = true;
+                floor = 1;
+                spot = randomSpot(p.rand, true, INDOOR_ROAM_X, INDOOR_ROAM_W, INDOOR_ROAM_Y, INDOOR_ROAM_H);
+            }
             p.destInside = inside;
             p.destFloor = floor;
             p.targetX = spot[0];
@@ -2507,9 +4527,11 @@ public class Program {
         private void updatePatientMovementLogic(PatientData p) {
             long nowMs = System.currentTimeMillis();
             assignRoom(p);
+            p.lyingDown = false;
 
             // Just arrived: walks up from the pavement through the gate into the grounds
             if (p.arriving) {
+                if (p.currentY > 574f && gateOpen < 0.85f) return;      // wait outside until the gate has slid open
                 p.currentY -= GATE_WALK_SPEED;
                 if (p.currentY <= GATE_MOUTH_Y) {
                     p.currentY = GATE_MOUTH_Y;
@@ -2518,21 +4540,43 @@ public class Program {
                 }
                 return;
             }
-            // Quarantine finished: walks to the gate, then straight out through it
+            // Quarantine finished: walks to the gate, waits for a taxi, the gate slides open, they walk out and get in
             if (p.leaving) {
                 if (p.exiting) {
-                    p.posX += (GATE_MOUTH_X - p.posX) * 0.08f;
+                    RoadTrafficCar taxi = p.pickupCar;
+                    float doorX = taxi != null ? taxi.x + taxi.width / 2f - PLAYER_WIDTH / 2f : GATE_MOUTH_X;
+                    p.posX += (doorX - p.posX) * 0.08f;
                     p.currentY += GATE_WALK_SPEED;
-                    if (p.currentY >= GATE_OUTSIDE_Y && !departedPatients.contains(p)) {
+                    if (p.currentY >= GATE_OUTSIDE_Y - 4f && !departedPatients.contains(p)) {
+                        if (taxi != null) taxi.pickupState = 2;              // door shut, the taxi drives off
                         departedPatients.add(p);
                         dischargedCount++;
+                        addPop(p, "HOME!", new Color(245, 200, 112));
+                        playSound("cheer");
                         score += 75;
+                        if (p.vip) {
+                            currencyPoints += 400;
+                            score += 200;
+                            addNotice(nameOf(p) + " is home safe and rewards the shelter: +400 pts, +200 score!", new Color(245, 200, 112));
+                        }
                         String msg = nameOf(p) + " completed " + QUARANTINE_DAYS + " days of quarantine and has left the facility!";
                         currentEvent = msg + " (+75)";
                         addNotice(msg + "  +75", new Color(132, 214, 165));
+                        if (p.farewell != null && !p.farewell.isEmpty()) addNotice(nameOf(p) + ": \"" + p.farewell + "\"", new Color(160, 235, 180));
                     }
-                } else if (travelTo(p, false, 1, GATE_MOUTH_X, GATE_MOUTH_Y, 1.2f)) {
-                    p.exiting = true;
+                } else {
+                    boolean atMouth = travelTo(p, false, 1, GATE_MOUTH_X, GATE_MOUTH_Y, 1.2f)
+                            || (!p.isInside && Math.abs(p.posX - GATE_MOUTH_X) < 24f && Math.abs(p.currentY - GATE_MOUTH_Y) < 24f);
+                    if (atMouth) {
+                        if (p.pickupWaitSince == 0L) p.pickupWaitSince = nowMs;
+                        RoadTrafficCar taxi = p.pickupCar;
+                        if (roadCarSprites != null && (taxi == null || !roadTraffic.contains(taxi) || taxi.pickupState == 2)) {
+                            p.pickupCar = taxi = spawnPickupCar();           // null while the road is busy: keep waiting
+                        }
+                        boolean taxiReady = taxi != null && taxi.pickupState == 1;
+                        boolean gaveUpWaiting = roadCarSprites == null || nowMs - p.pickupWaitSince > 25_000L;   // never leave someone stuck
+                        if ((taxiReady || gaveUpWaiting) && gateOpen >= 0.9f) p.exiting = true;
+                    }
                 }
                 return;
             }
@@ -2543,6 +4587,11 @@ public class Program {
                 boolean inRoom = travelTo(p, true, p.roomFloor, p.roomX, p.roomY, 1.2f);
                 if (inRoom) {
                     p.escorted = false;
+                    if (p.carryingLoot) {
+                        p.carryingLoot = false;
+                        medicine += 25;
+                        addNotice("The guard got the bag back: +25 medicine.", new Color(245, 200, 112));
+                    }
                     p.roamTimer = nowMs + 20000;
                     p.nextEscapeMillis = nowMs + 120_000L + p.rand.nextInt(60_000);
                     addNotice(nameOf(p) + " is back in their room.", new Color(132, 214, 165));
@@ -2551,7 +4600,7 @@ public class Program {
             }
             // Trying to slip out through the gate
             if (p.escaping) {
-                if (isPatientBeingTended(p) || !p.need.equals("HEALTHY")) {
+                if (isPatientBeingTended(p) || !p.need.equals("HEALTHY") || p.hp < REST_HP_LOW) {
                     p.escaping = false;
                 } else {
                     boolean atGate = travelTo(p, false, 1, GATE_MOUTH_X, GATE_MOUTH_Y, 0.9f);
@@ -2561,6 +4610,7 @@ public class Program {
                     }
                     if (atGate && !p.isInside) {        // no guard came: the locked gate stops them
                         p.escaping = false;
+                        p.carryingLoot = false;
                         p.roamTimer = nowMs;
                         p.nextEscapeMillis = nowMs + 90_000L + p.rand.nextInt(60_000);
                         addNotice(nameOf(p) + " found the gate locked and gave up.", new Color(245, 200, 112));
@@ -2570,9 +4620,37 @@ public class Program {
             }
             if (isPatientBeingTended(p)) return;            // stands still while a doctor works on them
 
+            // Very low health: go to your own bed and lie down until you've recovered
+            if (p.hp < REST_HP_LOW) {
+                if (!p.resting) {
+                    p.resting = true;
+                    p.orderedToRoom = false;
+                    if (p.playState != 0) endPlay(p, false);
+                    addNotice(nameOf(p) + " is very weak and is going to bed to rest.", new Color(245, 200, 112));
+                }
+            } else if (p.resting && p.hp >= REST_HP_DONE) {
+                p.resting = false;
+                p.roamTimer = nowMs;
+                addNotice(nameOf(p) + " feels strong enough to get up again.", new Color(132, 214, 165));
+            }
+            if (p.resting) {
+                boolean inBed = travelTo(p, true, p.roomFloor, p.roomX, p.roomY, 1.7f);
+                sendPatientToDestination(p, true, p.roomFloor, new float[]{p.roomX, p.roomY});
+                boolean atBed = inBed || (p.isInside && p.floor == p.roomFloor
+                        && Math.hypot(p.posX - p.roomX, p.currentY - p.roomY) <= 3f);
+                p.lyingDown = atBed;
+                if (atBed) {
+                    p.facing = FACE_DOWN;
+                    if (p.need.equals("HEALTHY")) p.hp = Math.min(100f, p.hp + REST_HEAL_PER_TICK);
+                }
+                return;
+            }
+            if (p.playState != 0 && updatePlay(p, nowMs)) return;   // busy with a game / chat
+            if (updateCanteen(p, nowMs)) return;                    // eating at the canteen
+
             // Restless residents try to leave every now and then (not during the tutorial)
             if (!tutorialActive && p.restless && p.need.equals("HEALTHY") && !p.orderedToRoom && p.hp >= 30f
-                    && nowMs >= p.nextEscapeMillis) {
+                    && nowMs >= p.nextEscapeMillis - (blackoutActive() ? 60_000L : 0L)) {
                 p.escaping = true;
                 p.nextEscapeMillis = nowMs + 120_000L;
                 String msg = nameOf(p) + " is trying to sneak out through the gate!";
@@ -2594,6 +4672,8 @@ public class Program {
 
             if (nowMs - p.roamTimer > 6000) {
                 p.roamTimer = nowMs;
+                if (p.rand.nextDouble() < 0.30 && tryStartPlay(p, nowMs)) return;
+                if (p.rand.nextDouble() < 0.15 && p.canteenState == 0 && nowMs >= p.nextCanteenMillis && food >= 20 && water >= 20 && startCanteen(p, true, nowMs)) return;
                 double r = p.rand.nextDouble();
                 if (r < 0.40) {                              // rest in their own room
                     sendPatientToDestination(p, true, p.roomFloor, new float[]{p.roomX, p.roomY});
@@ -2613,10 +4693,142 @@ public class Program {
                     }
                 }
             }
+            if (weather == WEATHER_RAIN && !p.destInside) sendPatientToDestination(p, false, 1, new float[]{0f, 0f});   // nobody strolls the yard in the rain
             travelTo(p, p.destInside, p.destFloor, p.targetX, p.targetY, 0.5f);
         }
 
         // ---------- DOCTORS ----------
+        // ---------- CALLING A DOCTOR + INTENSIVE CARE ----------
+        private static final long INTENSIVE_TREAT_MILLIS = 6500L;   // critical patients need a lot of attention
+        private static final long CALL_HOLD_MILLIS = 120_000L;      // a called doctor stays near the overseer this long (press 4 again to send her back)
+
+        /** The weakest critical patient that no other doctor is already on the way to. */
+        private PatientData findCriticalPatientFor(DoctorData d) {
+            PatientData best = null;
+            for (PatientData p : patients) {
+                if (!isCritical(p) || isTargetedByOtherDoctor(p, d)) continue;
+                if (best == null || p.hp < best.hp) best = p;
+            }
+            return best;
+        }
+
+        private boolean takeCriticalCase(DoctorData d) {
+            PatientData crit = findCriticalPatientFor(d);
+            if (crit == null) return false;
+            d.state = 1;
+            d.targetPatient = crit;
+            d.treatStartMillis = 0L;
+            d.waitStartMillis = 0L;
+            resetNav(d.nav);
+            String msg = "Dr. " + nameOf(d) + ": " + nameOf(crit) + " is critical - I'm going to them right now!";
+            currentEvent = msg;
+            addNotice(msg, new Color(240, 130, 110));
+            return true;
+        }
+
+        /** Key 4: calls the nearest free doctor to the overseer. Pressing it again sends called doctors back to their rounds. */
+        private void callDoctorToOverseer() {
+            tutDoctorPressed = true;
+            boolean released = false;
+            for (DoctorData d : doctors) {
+                if (d.state == 3) {
+                    d.state = 0;
+                    d.trailing = false;
+                    d.roamTimer = System.currentTimeMillis();
+                    resetNav(d.nav);
+                    released = true;
+                }
+            }
+            if (released) {
+                currentEvent = "Doctor sent back to her rounds.";
+                addNotice(currentEvent, new Color(163, 188, 196));
+                return;
+            }
+            boolean ovIn = insideBuilding != null && !isStorageRoom();
+            DoctorData best = null;
+            double bestDist = Double.MAX_VALUE;
+            for (DoctorData d : doctors) {
+                if (d.treatStartMillis != 0L) continue;
+                double dist = Math.hypot(d.posX - overseerX, d.currentY - overseerY) + (d.isInside != ovIn ? 300 : 0)
+                        + (ovIn && (d.floor != currentFloor || d.ward != currentWard()) ? 150 : 0) + (d.state == 1 ? 120 : 0);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = d;
+                }
+            }
+            if (best == null) {
+                currentEvent = "No doctor is free right now - they are all busy with patients.";
+                return;
+            }
+            best.state = 3;
+            best.targetPatient = null;
+            best.calledReported = false;
+            best.trailing = true;
+            best.calledStartMillis = System.currentTimeMillis();
+            best.calledUntilMillis = 0L;
+            best.waitStartMillis = 0L;
+            resetNav(best.nav);
+            currentEvent = "Dr. " + nameOf(best) + " is coming to you. Press 4 again to send her back.";
+        }
+
+        /** A called doctor looks after anyone who needs care close to the overseer. */
+        private boolean takeNeedyNearOverseer(DoctorData d, boolean ovIn, float refX, float refY) {
+            if (isStorageRoom()) return false;
+            PatientData best = null;
+            for (PatientData p : patients) {
+                if (p.need.equals("HEALTHY") || p.leaving || p.arriving || p.exiting || p.canteenState != 0 || isTargetedByOtherDoctor(p, d)) continue;
+                if (p.isInside != ovIn || (ovIn && (p.floor != currentFloor || p.ward != currentWard()))) continue;
+                if (Math.hypot(p.posX - refX, p.currentY - refY) > 190.0) continue;
+                if (best == null || p.hp < best.hp) best = p;
+            }
+            if (best == null) return false;
+            d.state = 1;
+            d.targetPatient = best;
+            d.treatStartMillis = 0L;
+            d.waitStartMillis = 0L;
+            d.trailing = false;
+            resetNav(d.nav);
+            String msg = "Dr. " + nameOf(d) + " noticed " + nameOf(best) + " needs care nearby and is going to help.";
+            currentEvent = msg;
+            addNotice(msg, new Color(132, 207, 228));
+            return true;
+        }
+
+        private void updateCalledDoctor(DoctorData d, long nowMs) {
+            boolean storage = isStorageRoom();
+            boolean ovIn = insideBuilding != null && !storage;
+            float refX = storage ? TRASH_DOOR_X : overseerX;
+            float refY = storage ? TRASH_DOOR_Y + 30f : overseerY;
+            boolean sameSpace = d.isInside == ovIn && (!ovIn || (d.floor == currentFloor && d.ward == currentWard()));
+            double dist = sameSpace ? Math.hypot(d.posX - refX, d.currentY - refY) : Double.MAX_VALUE;
+            boolean arrived = dist < 50.0;
+            if (arrived) d.trailing = false;
+            else if (!d.calledReported || !sameSpace || dist > 130.0) d.trailing = true;   // only walks again once you're 130px away
+            if (d.trailing && !arrived) {
+                if (!d.calledReported && nowMs - d.calledStartMillis > 60_000L) {          // couldn't get to you
+                    d.state = 0;
+                    d.trailing = false;
+                    return;
+                }
+                travelTo(d, ovIn, ovIn ? currentFloor : 1, ovIn ? currentWard() : d.ward, refX + (storage ? 0f : 28f), refY, 1.9f);
+                return;
+            }
+            if (!d.calledReported) {
+                d.calledReported = true;
+                d.calledUntilMillis = nowMs + CALL_HOLD_MILLIS;
+                if (takeCriticalCase(d) || takeNeedyNearOverseer(d, ovIn, refX, refY)) return;
+                String msg = "Dr. " + nameOf(d) + " reporting - nobody needs care nearby. Press 4 to send me back.";
+                currentEvent = msg;
+                addNotice(msg, new Color(132, 207, 228));
+            } else if (takeCriticalCase(d) || takeNeedyNearOverseer(d, ovIn, refX, refY)) {
+                return;
+            } else if (nowMs > d.calledUntilMillis) {
+                d.state = 0;
+                d.trailing = false;
+                addNotice("Dr. " + nameOf(d) + " goes back to her rounds.", new Color(163, 188, 196));
+            }
+        }
+
         private boolean isTargetedByOtherDoctor(PatientData patient, DoctorData self) {
             for (DoctorData other : doctors) {
                 if (other != self && other.state == 1 && other.targetPatient == patient) return true;
@@ -2653,16 +4865,28 @@ public class Program {
                 d.targetPatient = null;
                 d.treatStartMillis = 0L;
             }
+            if (d.state == 3) {                    // called to the overseer
+                updateCalledDoctor(d, nowMs);
+                return;
+            }
+            // A seriously ill patient takes priority over whoever she was walking to
+            if (d.state == 1 && d.treatStartMillis == 0L && d.targetPatient != null && !isCritical(d.targetPatient)) {
+                PatientData crit = findCriticalPatientFor(d);
+                if (crit != null) {
+                    d.targetPatient = crit;
+                    d.waitStartMillis = 0L;
+                }
+            }
             if (d.state == 0) {
                 // Pick the patient who can be treated soonest: already in their room first, then the weakest
                 PatientData best = null;
                 float bestScore = Float.MAX_VALUE;
                 for (PatientData p : patients) {
-                    if (p.need.equals("HEALTHY") || isTargetedByOtherDoctor(p, d)) continue;
+                    if (p.need.equals("HEALTHY") || p.canteenState != 0 || isTargetedByOtherDoctor(p, d) || !suppliesFor(p.need) || !priorityAllows(p)) continue;
                     assignRoom(p);
                     boolean inRoom = p.isInside && p.floor == p.roomFloor
                             && Math.hypot(p.posX - p.roomX, p.currentY - p.roomY) <= 24f;
-                    float score = (inRoom ? -1000f : 0f) + p.hp;
+                    float score = (isCritical(p) ? -5000f : 0f) + (inRoom ? -1000f : 0f) + p.hp;
                     if (score < bestScore) {
                         bestScore = score;
                         best = p;
@@ -2680,7 +4904,7 @@ public class Program {
                     // Go to the patient's ward room and wait beside the bed for them to get there
                     assignRoom(tp);
                     float[] spot = roomDoctorSpot(tp.roomIndex);
-                    boolean arrived = travelTo(d, true, tp.roomFloor, spot[0], spot[1], 1.5f);
+                    boolean arrived = travelTo(d, true, tp.roomFloor, tp.ward, spot[0], spot[1], 1.5f);
                     boolean patientInRoom = tp.isInside && tp.floor == tp.roomFloor
                             && Math.hypot(tp.posX - tp.roomX, tp.currentY - tp.roomY) <= 24f;
                     if (arrived) {
@@ -2688,7 +4912,11 @@ public class Program {
                         if (patientInRoom) {
                             d.treatStartMillis = nowMs;
                             d.waitStartMillis = 0L;
-                            currentEvent = nameOf(d) + " is tending to " + nameOf(tp) + "...";
+                            d.treatIntensive = isCritical(tp);
+                            d.treatLength = d.treatIntensive ? INTENSIVE_TREAT_MILLIS : TREAT_MILLIS;
+                            currentEvent = d.treatIntensive
+                                    ? nameOf(d) + " is giving " + nameOf(tp) + " intensive care..."
+                                    : nameOf(d) + " is tending to " + nameOf(tp) + "...";
                         } else if (nowMs - d.waitStartMillis > 20000L) {
                             d.state = 0;                   // patient never made it: free the doctor for someone else
                             d.targetPatient = null;
@@ -2697,14 +4925,25 @@ public class Program {
                     } else {
                         d.waitStartMillis = 0L;
                     }
-                } else if (nowMs - d.treatStartMillis >= TREAT_MILLIS) {
+                } else if (nowMs - d.treatStartMillis >= d.treatLength) {
                     // Treatment finished
                     String curedNeed = tp.need;
-                    if (curedNeed.equals("HUNGRY")) food = Math.max(0, food - 15);
-                    else if (curedNeed.equals("THIRSTY")) water = Math.max(0, water - 15);
-                    else if (curedNeed.equals("SICK")) medicine = Math.max(0, medicine - 10);
+                    daySupplies += curedNeed.equals("HUNGRY") ? costFood() : curedNeed.equals("THIRSTY") ? costWater()
+                            : curedNeed.equals("SICK") ? costMedicine() : 0;
+                    dayTreated++;
+                    addPop(tp, "+HEALED", new Color(132, 214, 165));
+                    playSound("chime");
+                    checkDailyGoals();
+                    if (curedNeed.equals("HUNGRY")) food = Math.max(0, food - costFood());
+                    else if (curedNeed.equals("THIRSTY")) water = Math.max(0, water - costWater());
+                    else if (curedNeed.equals("SICK")) medicine = Math.max(0, medicine - costMedicine());
                     tp.need = "HEALTHY";
-                    tp.hp = Math.min(100f, tp.hp + 40f);
+                    boolean wasIntensive = d.treatIntensive;
+                    boolean fullCare = !wasIntensive || medicine >= costIntensiveMedicine();   // no medicine = she can only stabilise them
+                    if (wasIntensive) medicine = Math.max(0, medicine - costIntensiveMedicine());
+                    tp.hp = Math.min(100f, tp.hp + (wasIntensive ? (fullCare ? 60f : 30f) : 40f));
+                    d.treatIntensive = false;
+                    d.treatLength = TREAT_MILLIS;
                     tp.needTimer = nowMs;
                     tp.roamTimer = nowMs;                  // rest a few seconds before wandering off again
                     d.state = 0;
@@ -2712,8 +4951,12 @@ public class Program {
                     d.treatStartMillis = 0L;
                     d.targetX = d.posX;
                     d.targetY = d.currentY;
-                    score += 35;
+                    score += wasIntensive ? 80 : 35;
                     currentEvent = nameOf(d) + " treated " + nameOf(tp) + "! Supplies consumed & HP restored.";
+                    if (wasIntensive) {
+                        currentEvent = nameOf(tp) + " is stable again after intensive care from " + nameOf(d) + "!";
+                        addNotice(currentEvent + "  +80", new Color(132, 214, 165));
+                    }
                 }
             } else {
                 if (nowMs - d.roamTimer > 6000) {
@@ -2774,6 +5017,26 @@ public class Program {
                 }
             }
             currentEvent = storageLastAction;
+        }
+
+        /** Tells the player (once per shortage) when the supply line runs low, since stock is no longer shown on the top bar. */
+        private void checkLowSupplies() {
+            for (int item = 0; item < 4; item++) {
+                int have = getOnHand(item);
+                if (have <= LOW_SUPPLY_LEVEL[item]) {
+                    if (!lowSupplyWarned[item]) {
+                        lowSupplyWarned[item] = true;
+                        String name = STORAGE_ITEM_NAMES[item].toLowerCase();
+                        String msg = storedStock[item] > 0
+                                ? "Running low on " + name + " (" + have + ")! Take some from the storage room."
+                                : "Running low on " + name + " (" + have + ") and the storage room is empty - wait for the next truck!";
+                        currentEvent = msg;
+                        addNotice(msg, new Color(240, 140, 95));
+                    }
+                } else if (have > LOW_SUPPLY_LEVEL[item] * 2) {
+                    lowSupplyWarned[item] = false;
+                }
+            }
         }
 
         /** Once a second: top up any item with auto-restock on whenever the supply line runs below its level. */
@@ -2849,6 +5112,20 @@ public class Program {
                 case KeyEvent.VK_A:
                     transferStock(item, -amount);
                     break;
+                case KeyEvent.VK_B: {
+                    int units = BUY_AMOUNT, cost = units * BUY_PRICE[item];
+                    int room = STORAGE_CAPACITY - storedStock[item];
+                    if (room < units) {
+                        storageLastAction = STORAGE_ITEM_NAMES[item] + " storage is nearly full.";
+                    } else if (currencyPoints < cost) {
+                        storageLastAction = "Not enough supply points: " + units + " " + STORAGE_ITEM_NAMES[item] + " cost " + cost + ".";
+                    } else {
+                        currencyPoints -= cost;
+                        storedStock[item] += units;
+                        storageLastAction = "Ordered " + units + " " + STORAGE_ITEM_NAMES[item] + " for " + cost + " points - delivered to storage.";
+                    }
+                    break;
+                }
                 case KeyEvent.VK_R:
                     if (storagePanelManage) {
                         autoRestock[item] = !autoRestock[item];
@@ -2998,7 +5275,7 @@ public class Program {
             int fy = panelY + 46 + rows * rowH + 6;
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(244, 183, 127));
-            g.drawString("W / S  SELECT     D  STORE 10     A  TAKE 10     HOLD SHIFT  x50", panelX + 24, fy + 12);
+            g.drawString("W / S  SELECT   D  STORE 10   A  TAKE 10   B  BUY " + BUY_AMOUNT + " (" + (BUY_AMOUNT * BUY_PRICE[storagePanelItems[Math.min(storagePanelRow, storagePanelItems.length - 1)]]) + " pts)   SHIFT  x50", panelX + 24, fy + 12);
             if (storagePanelManage) {
                 g.drawString("R  AUTO-RESTOCK ON/OFF     LEFT / RIGHT  RESTOCK LEVEL  (SHIFT  x50)", panelX + 24, fy + 29);
             }
@@ -3012,10 +5289,768 @@ public class Program {
             }
         }
 
+        // ---------- DAILY GOALS, DAWN SUMMARY + DECISION EVENTS ----------
+        private static class DailyGoal { String text; int type; int target; int reward; boolean done; }
+        private final List<DailyGoal> dailyGoals = new ArrayList<>();
+        private int dayTreated, daySwept, dayMopped, dayChats, daySupplies;
+        private int dayStartScore = 300, dayStartLost = 0, dayStartDischarged = 0;
+        private final Random eventRandom = new Random();
+
+        // the summary card shown at every dawn
+        private boolean summaryOpen = false;
+        private long cardStartMillis = 0L;
+        private int summaryDay, sumTreated, sumLost, sumDischarged, sumSupplies, sumScore;
+        private final List<String> summaryLines = new ArrayList<>();
+
+        // a decision card: an event that makes the player pick one of a few options
+        private static class EventOption { String label, detail; Runnable effect; boolean enabled = true; String disabledReason = ""; }
+        private static class EventCard { String title, text; Color color; final List<EventOption> options = new ArrayList<>(); }
+        private EventCard decisionCard = null;
+        private EventCard pendingCard = null;          // shown right after the dawn summary is closed
+        private int decisionRow = 0;
+        private int lastEventType = -1;
+
+        // lasting effects of the choices
+        private int priorityWard = -1;                 // outbreak: doctors look after this ward first until the next dawn (-1 = no focus)
+        private boolean lateTruckPending = false;      // the delayed supply truck is still on its way
+        private boolean blackoutTonight = false;       // storm: no generator, tonight is pitch black
+        private boolean stormDay = false;
+        private long runawayAtSeconds = -1;            // seconds left on the clock when a runaway event should fire (-1 = none today)
+
+        private boolean cardOpen() { return summaryOpen || decisionCard != null; }
+
+        // ---- daily goals ----
+        private int goalProgress(DailyGoal g) {
+            switch (g.type) {
+                case 0: return dayTreated;
+                case 2: return daySwept;
+                case 3: return dayChats;
+                case 4: return dayMopped;
+                default: return 0;
+            }
+        }
+
+        private void rollDailyGoals() {
+            dailyGoals.clear();
+            dayTreated = daySwept = dayMopped = dayChats = daySupplies = 0;
+            dayStartScore = score;
+            dayStartLost = lostCount;
+            dayStartDischarged = dischargedCount;
+            List<Integer> pool = new ArrayList<>(Arrays.asList(0, 1, 2, 3));
+            if (weather == WEATHER_RAIN || stormDay) pool.add(4);          // only ask for mopping when there is rain about
+            if (day <= 1) pool.remove(Integer.valueOf(1));
+            Collections.shuffle(pool, eventRandom);
+            if (day <= 1) pool.remove(Integer.valueOf(0));                   // keep day 1 relaxed: chat and sweep
+            for (int i = 0; i < Math.min(2, pool.size()); i++) {
+                DailyGoal g = new DailyGoal();
+                g.type = pool.get(i);
+                switch (g.type) {
+                    case 0: g.target = 3 + day / 3; g.text = "Treat " + g.target + " patients"; g.reward = 80; break;
+                    case 1: g.target = 1; g.text = "Lose nobody today"; g.reward = 120; break;
+                    case 2: g.target = 2 + day / 8; g.text = "Sweep " + g.target + " leaf piles"; g.reward = 60; break;
+                    case 3: g.target = 3; g.text = "Chat with " + g.target + " residents"; g.reward = 50; break;
+                    default: g.target = 2; g.text = "Mop " + g.target + " puddles"; g.reward = 70; break;
+                }
+                dailyGoals.add(g);
+            }
+        }
+
+        private void checkDailyGoals() {
+            for (DailyGoal g : dailyGoals) {
+                if (g.done || g.type == 1) continue;           // "lose nobody" is decided at dawn
+                if (goalProgress(g) >= g.target) completeGoal(g);
+            }
+        }
+
+        private void completeGoal(DailyGoal g) {
+            g.done = true;
+            currencyPoints += g.reward;
+            score += g.reward;
+            playSound("goal");
+            addNotice("Goal complete: " + g.text + "   +" + g.reward + " pts", new Color(245, 200, 112));
+        }
+
+        /** First thing at dawn: settle the goals and freeze the figures of the day that just ended into the summary card. */
+        private void finishDayStats() {
+            int lostToday = lostCount - dayStartLost;
+            for (DailyGoal g : dailyGoals) {
+                if (g.type == 1 && !g.done && lostToday == 0) completeGoal(g);
+            }
+            summaryDay = day;
+            sumTreated = dayTreated;
+            sumLost = lostToday;
+            sumDischarged = dischargedCount - dayStartDischarged;
+            sumSupplies = daySupplies;
+            sumScore = score - dayStartScore;
+            summaryLines.clear();
+            for (DailyGoal g : dailyGoals) {
+                summaryLines.add((g.done ? "[x] " : "[ ] ") + g.text + (g.done ? "   +" + g.reward + " pts"
+                        : g.type == 1 ? "   (someone was lost)" : "   " + Math.min(goalProgress(g), g.target) + "/" + g.target));
+            }
+        }
+
+        private void openSummary() {
+            summaryOpen = true;
+            cardStartMillis = System.currentTimeMillis();
+            talkTarget = null;
+            storagePanelOpen = false;
+            hirePanelOpen = false;
+        }
+
+        private void closeSummary() {
+            if (!summaryOpen) return;
+            shiftTimers(System.currentTimeMillis() - cardStartMillis);
+            summaryOpen = false;
+            if (pendingCard != null) {
+                EventCard c = pendingCard;
+                pendingCard = null;
+                openDecision(c);
+            }
+        }
+
+        private void openDecision(EventCard card) {
+            playSound("event");
+            decisionCard = card;
+            decisionRow = 0;
+            cardStartMillis = System.currentTimeMillis();
+            talkTarget = null;
+            storagePanelOpen = false;
+            hirePanelOpen = false;
+        }
+
+        private void chooseDecision(int index) {
+            if (decisionCard == null || index < 0 || index >= decisionCard.options.size()) return;
+            if (System.currentTimeMillis() - cardStartMillis < 500L) return;          // no accidental key-mashing
+            EventOption o = decisionCard.options.get(index);
+            if (!o.enabled) {
+                currentEvent = o.disabledReason;
+                return;
+            }
+            shiftTimers(System.currentTimeMillis() - cardStartMillis);
+            decisionCard = null;
+            o.effect.run();
+        }
+
+        /** Keys while a summary / decision card is open. */
+        private void cardKey(int keyCode) {
+            if (summaryOpen) {
+                if (System.currentTimeMillis() - cardStartMillis < 400L) return;
+                if (keyCode == KeyEvent.VK_E || keyCode == KeyEvent.VK_ENTER || keyCode == KeyEvent.VK_SPACE) closeSummary();
+                return;
+            }
+            if (decisionCard == null) return;
+            int n = decisionCard.options.size();
+            switch (keyCode) {
+                case KeyEvent.VK_W:
+                case KeyEvent.VK_UP:
+                    decisionRow = (decisionRow + n - 1) % n;
+                    break;
+                case KeyEvent.VK_S:
+                case KeyEvent.VK_DOWN:
+                    decisionRow = (decisionRow + 1) % n;
+                    break;
+                case KeyEvent.VK_1: chooseDecision(0); break;
+                case KeyEvent.VK_2: chooseDecision(1); break;
+                case KeyEvent.VK_3: chooseDecision(2); break;
+                case KeyEvent.VK_E:
+                case KeyEvent.VK_ENTER:
+                case KeyEvent.VK_SPACE:
+                    chooseDecision(decisionRow);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        // ---- the events ----
+        private int healthyInWard(int ward) {
+            int n = 0;
+            for (PatientData p : patients) if (p.ward == ward && !p.arriving && !p.leaving && p.need.equals("HEALTHY")) n++;
+            return n;
+        }
+
+        private PatientData pickRunawayCandidate() {
+            List<PatientData> c = new ArrayList<>();
+            for (PatientData p : patients) {
+                if (p.restless && p.need.equals("HEALTHY") && !p.arriving && !p.leaving && !p.escaping && !p.escorted
+                        && p.hp >= 40f && p.canteenState == 0 && !p.resting) c.add(p);
+            }
+            return c.isEmpty() ? null : c.get(eventRandom.nextInt(c.size()));
+        }
+
+        private EventOption option(String label, String detail, Runnable effect) {
+            EventOption o = new EventOption();
+            o.label = label;
+            o.detail = detail;
+            o.effect = effect;
+            return o;
+        }
+
+        /** Chooses (or declines to choose) today's decision event. Returns null when it is a quiet day. */
+        private EventCard rollDawnEvent() {
+            if (day < 4 || (!endlessMode && day > WIN_DAYS) || eventRandom.nextFloat() > 0.55f) return null;
+            List<Integer> types = new ArrayList<>(Arrays.asList(0, 1, 2, 3, 4));
+            types.remove(Integer.valueOf(lastEventType));
+            Collections.shuffle(types, eventRandom);
+            for (int type : types) {
+                if (type == 4) {            // runaway: no card at dawn, it happens later in the day
+                    if (pickRunawayCandidate() == null) continue;
+                    runawayAtSeconds = 90 + eventRandom.nextInt(120);
+                    lastEventType = 4;
+                    return null;
+                }
+                EventCard card = buildEvent(type);
+                if (card != null) {
+                    lastEventType = type;
+                    return card;
+                }
+            }
+            return null;
+        }
+
+        private EventCard buildEvent(int type) {
+            EventCard c = new EventCard();
+            switch (type) {
+                case 0: {   // the supply truck is late
+                    c.title = "THE SUPPLY TRUCK IS LATE";
+                    c.text = "A road closure is holding up today's delivery. You have to decide how to bridge the gap.";
+                    c.color = new Color(240, 140, 95);
+                    lateTruckPending = true;
+                    supplyTruckActive = false;
+                    c.options.add(option("Ration and wait", "The full delivery arrives late in the day. Until then you only have what is already on hand.", () -> {
+                        showEventResult("Rationing: the truck should arrive late in the day.");
+                    }));
+                    EventOption express = option("Pay for an express courier  (-150 pts)", "70% of the delivery reaches the storage room right now.", () -> {
+                        currencyPoints -= 150;
+                        lateTruckPending = false;
+                        deliverSupplies(0.7f, "Express courier");
+                        supplyTruckActive = true;
+                        supplyTruckPosX = -getArrivalTruckWidth(supplyTruckSprite);
+                    });
+                    if (currencyPoints < 150) {
+                        express.enabled = false;
+                        express.disabledReason = "Not enough supply points for the courier.";
+                    }
+                    c.options.add(express);
+                    return c;
+                }
+                case 1: {   // outbreak in one ward
+                    int ward = healthyInWard(0) >= healthyInWard(1) ? 0 : 1;
+                    if (healthyInWard(ward) < 2) return null;
+                    String needs[] = {"HUNGRY", "THIRSTY", "SICK"};
+                    int n = 0;
+                    final List<PatientData> sick = new ArrayList<>();
+                    for (PatientData p : patients) {
+                        if (n >= 3 + day / 10) break;
+                        if (p.ward == ward && !p.arriving && !p.leaving && p.need.equals("HEALTHY")) {
+                            p.need = "SICK";
+                            p.needTimer = System.currentTimeMillis();
+                            sick.add(p);
+                            n++;
+                        }
+                    }
+                    final int w = ward, other = 1 - ward;
+                    c.title = "OUTBREAK IN WARD " + (ward + 1);
+                    c.text = n + " residents in Ward " + (ward + 1) + " fell ill overnight. Your doctors cannot cover both wards at once.";
+                    c.color = new Color(226, 90, 80);
+                    c.options.add(option("Doctors to Ward " + (w + 1), "They treat the outbreak first. Residents in Ward " + (other + 1) + " get worse faster today.", () -> {
+                        priorityWard = w;
+                        showEventResult("Doctors are focusing on Ward " + (w + 1) + " until dawn.");
+                    }));
+                    c.options.add(option("Doctors to Ward " + (other + 1), "Ward " + (other + 1) + " stays safe, but the outbreak in Ward " + (w + 1) + " is left to run.", () -> {
+                        priorityWard = other;
+                        showEventResult("Doctors are focusing on Ward " + (other + 1) + " until dawn.");
+                    }));
+                    EventOption meds = option("Emergency medicine  (-40 medicine)", "Treats every sick resident right now, and the doctors stay free.", () -> {
+                        medicine -= 40;
+                        for (PatientData sp : sick) {
+                            if (sp.need.equals("SICK")) {
+                                sp.need = "HEALTHY";
+                                sp.hp = Math.min(100f, sp.hp + 15f);
+                                sp.needTimer = System.currentTimeMillis();
+                            }
+                        }
+                        showEventResult("The outbreak was stopped with emergency medicine.");
+                    });
+                    if (medicine < 40) {
+                        meds.enabled = false;
+                        meds.disabledReason = "Not enough medicine on the supply line (need 40).";
+                    }
+                    c.options.add(meds);
+                    return c;
+                }
+                case 2: {   // storm: blackout tonight
+                    c.title = "STORM WARNING";
+                    c.text = "A storm is rolling in and the grid will fail tonight. Rain all day means puddles to mop.";
+                    c.color = new Color(105, 186, 225);
+                    stormDay = true;
+                    weather = WEATHER_RAIN;
+                    nextWeatherChangeMillis = System.currentTimeMillis() + 150_000L;
+                    nextPuddleMillis = System.currentTimeMillis() + 1000L;
+                    EventOption gen = option("Fuel the generator  (-60 materials)", "The lights stay on all night.", () -> {
+                        materials -= 60;
+                        blackoutTonight = false;
+                        showEventResult("Generator fuelled - the lights will stay on tonight.");
+                    });
+                    if (materials < 60) {
+                        gen.enabled = false;
+                        gen.disabledReason = "Not enough materials for the generator (need 60).";
+                    }
+                    c.options.add(gen);
+                    c.options.add(option("Save the materials", "Tonight is pitch black and restless residents try to slip out much more often.", () -> {
+                        blackoutTonight = true;
+                        showEventResult("No generator: expect a dark, dangerous night.");
+                    }));
+                    return c;
+                }
+                case 3: {   // a VIP with demands
+                    c.title = "A VIP WANTS A BED";
+                    c.text = "A wealthy donor asks to be quarantined here. They will be demanding, but the reward is real.";
+                    c.color = new Color(245, 200, 112);
+                    c.options.add(option("Accept the VIP", "+400 pts and +200 score if they go home healthy. They fall ill twice as often, and -300 score if they die.", () -> {
+                        PatientData vip = new PatientData(nextPatientId++, GATE_MOUTH_X, GATE_OUTSIDE_Y - 4, false, 1);
+                        vip.arrivalDay = day;
+                        vip.arriving = true;
+                        vip.vip = true;
+                        patients.add(vip);
+                        ensurePatientTraits(vip);
+                        vip.name = "VIP " + vip.name;
+                        showEventResult(vip.name + " is arriving at the gate.");
+                    }));
+                    c.options.add(option("Politely decline", "No risk and no reward.", () -> showEventResult("You turned the VIP away.")));
+                    return c;
+                }
+                default:
+                    return null;      // (the runaway event is scheduled in rollDawnEvent and fires mid-day)
+            }
+        }
+
+        private void showEventResult(String text) {
+            currentEvent = text;
+            addNotice(text, new Color(245, 200, 112));
+        }
+
+        /** The mid-day event: somebody bolts for the gate with a bag of stolen supplies. */
+        private void fireRunawayEvent() {
+            runawayAtSeconds = -1;
+            final PatientData p = pickRunawayCandidate();
+            if (p == null) return;
+            final String name = nameOf(p);
+            EventCard c = new EventCard();
+            c.title = name.toUpperCase() + " IS MAKING A RUN FOR IT";
+            c.text = cap(heOf(p)) + " grabbed a bag of medicine from the supply line. The guards cannot do both: chase, or hold the gate.";
+            c.color = new Color(240, 150, 110);
+            c.options.add(option("Send a guard after " + himOf(p), "Get the bag back (+25 medicine) - but with the gate unwatched, two more residents may try to slip out.", () -> {
+                p.escaping = true;
+                p.carryingLoot = true;
+                p.nextEscapeMillis = System.currentTimeMillis();
+                int extra = 0;
+                for (PatientData o : patients) {
+                    if (extra >= 2) break;
+                    if (o != p && o.restless && o.need.equals("HEALTHY") && !o.arriving && !o.leaving) {
+                        o.nextEscapeMillis = System.currentTimeMillis() + 15_000L + o.rand.nextInt(25_000);
+                        extra++;
+                    }
+                }
+                showEventResult("A guard is chasing " + name + ".");
+            }));
+            c.options.add(option("Hold the gate", "Nobody else gets out, but " + name + " walks away with the medicine (-25 medicine, -60 score).", () -> {
+                medicine = Math.max(0, medicine - 25);
+                score -= 60;
+                patients.remove(p);
+                showEventResult(name + " slipped away with the medicine. The gate held.");
+            }));
+            openDecision(c);
+        }
+
+        private boolean blackoutActive() { return blackoutTonight && darkness() >= 0.45; }
+
+        /** Does the outbreak focus allow doctors to start on this patient right now? */
+        private boolean priorityAllows(PatientData p) {
+            if (priorityWard < 0 || p.ward == priorityWard) return true;
+            for (PatientData o : patients) {
+                if (o.ward == priorityWard && !o.need.equals("HEALTHY") && !o.leaving && !o.arriving) return false;
+            }
+            return true;
+        }
+
+        private void deliverSupplies(float factor, String who) {
+            StringBuilder delivered = new StringBuilder();
+            int residentsNow = 0;
+            for (PatientData rp : patients) if (!rp.leaving) residentsNow++;
+            for (int item = 0; item < 4; item++) {
+                int room = STORAGE_CAPACITY - storedStock[item];
+                int added = Math.max(0, Math.min(Math.round(dailyDelivery(item, residentsNow) * factor), room));
+                storedStock[item] += added;
+                delivered.append(added).append(' ').append(STORAGE_ITEM_NAMES[item].toLowerCase()).append(item < 3 ? ", " : "");
+            }
+            addNotice(who + " delivered to the storage room: " + delivered + ".", new Color(245, 200, 112));
+        }
+
+        // ---- drawing ----
+        private void renderGoalsCard(Graphics2D g) {
+            if (dailyGoals.isEmpty() || insideBuilding != null) return;
+            int x = 24, y = 142, w = 300, h = 22 + dailyGoals.size() * 17;
+            g.setColor(new Color(8, 15, 23, 190));
+            g.fillRoundRect(x, y, w, h, 9, 9);
+            g.setFont(new Font("SansSerif", Font.BOLD, 9));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("TODAY'S GOALS", x + 12, y + 14);
+            int ly = y + 31;
+            for (DailyGoal dg : dailyGoals) {
+                g.setColor(dg.done ? new Color(132, 214, 165) : new Color(222, 230, 228));
+                String prog = dg.type == 1 ? "" : "  " + Math.min(goalProgress(dg), dg.target) + "/" + dg.target;
+                drawFittedString(g, (dg.done ? "[x] " : "[ ] ") + dg.text + prog + "  (+" + dg.reward + ")", x + 12, ly, w - 20,
+                        new Font("SansSerif", Font.PLAIN, 11));
+                ly += 17;
+            }
+        }
+
+        private void renderCardFrame(Graphics2D g, int w, int h, Color accent) {
+            g.setColor(new Color(0, 0, 0, 170));
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            int x = (WORLD_WIDTH - w) / 2, y = (WORLD_HEIGHT - h) / 2;
+            g.setPaint(new GradientPaint(x, y, new Color(15, 27, 40, 252), x, y + h, new Color(20, 36, 49, 250)));
+            g.fillRoundRect(x, y, w, h, 16, 16);
+            g.setColor(new Color(104, 148, 159, 190));
+            g.drawRoundRect(x, y, w, h, 16, 16);
+            g.setColor(accent);
+            g.fillRoundRect(x, y, w, 5, 8, 8);
+        }
+
+        private void renderSummary(Graphics2D g) {
+            int w = 560, h = 420, x = (WORLD_WIDTH - w) / 2, y = (WORLD_HEIGHT - h) / 2;
+            renderCardFrame(g, w, h, new Color(244, 153, 75));
+            g.setFont(new Font("SansSerif", Font.BOLD, 24));
+            g.setColor(new Color(244, 244, 236));
+            g.drawString("DAY " + summaryDay + " COMPLETE", x + 28, y + 46);
+            g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+            g.setColor(new Color(163, 188, 196));
+            g.drawString(summaryDay == 1 ? "A calm first day - well done, Overseer. It gets busier from here."
+                    : endlessMode ? "Day " + day + " begins  -  " + (lostCount - lostBaseline) + " / " + LOSE_DEATHS + " residents lost this run"
+                    : "Day " + day + " of " + WIN_DAYS + " begins  -  " + lostCount + " / " + LOSE_DEATHS + " residents lost so far", x + 28, y + 68);
+            String[] labels = {"TREATED", "LOST", "SENT HOME", "SUPPLIES USED", "SCORE"};
+            String[] vals = {String.valueOf(sumTreated), String.valueOf(sumLost), String.valueOf(sumDischarged),
+                    String.valueOf(sumSupplies), (sumScore >= 0 ? "+" : "") + sumScore};
+            Color[] cols = {new Color(132, 214, 165), sumLost > 0 ? new Color(240, 110, 95) : new Color(213, 231, 235),
+                    new Color(132, 207, 228), new Color(215, 184, 126), new Color(236, 224, 190)};
+            for (int i = 0; i < labels.length; i++) {
+                int cx = x + 28 + i * 104;
+                g.setFont(new Font("SansSerif", Font.BOLD, 9));
+                g.setColor(new Color(151, 177, 188));
+                g.drawString(labels[i], cx, y + 104);
+                g.setFont(new Font("SansSerif", Font.BOLD, 24));
+                g.setColor(cols[i]);
+                g.drawString(vals[i], cx, y + 134);
+            }
+            g.setColor(new Color(92, 119, 132, 150));
+            g.drawLine(x + 28, y + 154, x + w - 28, y + 154);
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("YESTERDAY'S GOALS", x + 28, y + 178);
+            int ly = y + 204;
+            for (String line : summaryLines) {
+                g.setFont(new Font("SansSerif", Font.PLAIN, 14));
+                g.setColor(line.startsWith("[x]") ? new Color(132, 214, 165) : new Color(200, 208, 206));
+                g.drawString(line, x + 28, ly);
+                ly += 24;
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("Residents arriving today: " + newPatientsToday() + (pendingCard != null ? "     An event needs your decision." : ""), x + 28, y + h - 62);
+            g.setColor(new Color(151, 177, 188));
+            g.drawString("E / ENTER  CONTINUE", x + 28, y + h - 32);
+        }
+
+        private void renderDecision(Graphics2D g) {
+            EventCard c = decisionCard;
+            int rowH = 74, w = 640, h = 150 + c.options.size() * (rowH + 8) + 36;
+            int x = (WORLD_WIDTH - w) / 2, y = (WORLD_HEIGHT - h) / 2;
+            renderCardFrame(g, w, h, c.color);
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(c.color);
+            g.drawString("EVENT  -  DAY " + day, x + 28, y + 34);
+            g.setFont(new Font("SansSerif", Font.BOLD, 24));
+            g.setColor(new Color(244, 244, 236));
+            drawFittedString(g, c.title, x + 28, y + 66, w - 56, new Font("SansSerif", Font.BOLD, 24));
+            g.setFont(new Font("SansSerif", Font.PLAIN, 13));
+            g.setColor(new Color(190, 205, 208));
+            int ty = y + 94;
+            for (String line : wrapText(g, c.text, w - 56)) {
+                g.drawString(line, x + 28, ty);
+                ty += 18;
+            }
+            int oy = y + 138;
+            for (int i = 0; i < c.options.size(); i++) {
+                EventOption o = c.options.get(i);
+                boolean sel = i == decisionRow;
+                g.setColor(sel ? new Color(40, 66, 84, 245) : new Color(24, 40, 54, 235));
+                g.fillRoundRect(x + 24, oy, w - 48, rowH, 12, 12);
+                g.setColor(sel ? c.color : new Color(86, 112, 126, 200));
+                g.drawRoundRect(x + 24, oy, w - 48, rowH, 12, 12);
+                g.setFont(new Font("SansSerif", Font.BOLD, 11));
+                g.setColor(o.enabled ? c.color : new Color(110, 120, 126));
+                g.drawString(String.valueOf(i + 1), x + 40, oy + 28);
+                g.setColor(o.enabled ? new Color(244, 244, 236) : new Color(120, 130, 136));
+                drawFittedString(g, o.label, x + 62, oy + 28, w - 120, new Font("SansSerif", Font.BOLD, 16));
+                g.setColor(o.enabled ? new Color(163, 188, 196) : new Color(120, 130, 136));
+                int dy = oy + 48;
+                for (String line : wrapText(g, o.enabled ? o.detail : o.disabledReason, w - 120)) {
+                    g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+                    g.drawString(line, x + 62, dy);
+                    dy += 15;
+                }
+                oy += rowH + 8;
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(new Color(151, 177, 188));
+            g.drawString("W / S  SELECT        1 / 2 / 3  OR  E  CHOOSE", x + 28, y + h - 18);
+        }
+
+        private List<String> wrapText(Graphics2D g, String text, int maxWidth) {
+            List<String> lines = new ArrayList<>();
+            g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+            FontMetrics fm = g.getFontMetrics();
+            StringBuilder line = new StringBuilder();
+            for (String word : text.split(" ")) {
+                if (line.length() > 0 && fm.stringWidth(line + " " + word) > maxWidth) {
+                    lines.add(line.toString());
+                    line.setLength(0);
+                }
+                if (line.length() > 0) line.append(' ');
+                line.append(word);
+            }
+            if (line.length() > 0) lines.add(line.toString());
+            return lines;
+        }
+
+        // ---------- FLASHLIGHT BEAMS THAT WALLS AND BUILDINGS BLOCK ----------
+        /** True where a beam of light stops: building footprints, the yard wall, the gate and the fences. */
+        private boolean lightBlockedAt(double x, double y) {
+            int px = (int) Math.round(x), py = (int) Math.round(y);
+            if (py < 42) return true;
+            for (Rectangle r : buildingWalls) if (r.contains(px, py)) return true;
+            for (Rectangle r : lowerBuildingWalls) if (r.contains(px, py)) return true;
+            return bottomWallLeft.contains(px, py) || bottomWallRight.contains(px, py) || gateWall.contains(px, py)
+                    || leftWall.contains(px, py) || rightFence.contains(px, py);
+        }
+
+        /** Walks from (x0,y0) towards (x1,y1) and returns how far (0..1) the light gets before it hits something. */
+        private double lightReach(double x0, double y0, double x1, double y1) {
+            double len = Math.hypot(x1 - x0, y1 - y0);
+            int steps = Math.max(1, (int) Math.ceil(len / 4.0));
+            for (int i = 1; i <= steps; i++) {
+                double t = i / (double) steps;
+                if (lightBlockedAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) return (i - 1) / (double) steps;
+            }
+            return 1.0;
+        }
+
+        /** The flashlight cone as a polygon, cut short wherever a wall or building is in the way. */
+        private java.awt.Polygon beamPolygon(double originX, double originY, double dx, double dy) {
+            double px = -dy, py = dx;
+            final int rays = 12;
+            java.awt.Polygon poly = new java.awt.Polygon();
+            poly.addPoint((int) (originX - px * 7), (int) (originY - py * 7));
+            for (int i = 0; i <= rays; i++) {
+                double t = -1.0 + 2.0 * i / rays;
+                double nx = originX + px * 7 * t, ny = originY + py * 7 * t;
+                double fx = originX + dx * 150 + px * 42 * t, fy = originY + dy * 150 + py * 42 * t;
+                double reach = lightReach(nx, ny, fx, fy);
+                poly.addPoint((int) (nx + (fx - nx) * reach), (int) (ny + (fy - ny) * reach));
+            }
+            poly.addPoint((int) (originX + px * 7), (int) (originY + py * 7));
+            return poly;
+        }
+
+        // ---------- SOUND (generated in code - no audio files needed; press M to mute) ----------
+        private boolean soundOn = true, soundBroken = false;
+        private static final float SFX_RATE = 22050f;
+        private final java.util.Map<String, javax.sound.sampled.Clip> sfxClips = new java.util.HashMap<>();
+        private javax.sound.sampled.Clip rainClip, cricketClip;
+        private long lastStepSoundMillis = 0L;
+
+        private byte[] synthTones(double[][] notes) {     // {frequency (0 = rest), millis, wave (0 sine / 1 square / 2 noise), volume}
+            int total = 0;
+            for (double[] n : notes) total += (int) (SFX_RATE * n[1] / 1000.0);
+            byte[] out = new byte[total * 2];
+            int pos = 0;
+            Random noise = new Random(11);
+            double lp = 0;
+            for (double[] n : notes) {
+                int len = (int) (SFX_RATE * n[1] / 1000.0);
+                for (int i = 0; i < len; i++) {
+                    double t = i / (double) SFX_RATE;
+                    double env = Math.min(1.0, i / (SFX_RATE * 0.006)) * Math.min(1.0, (len - i) / (SFX_RATE * 0.04));
+                    double wave;
+                    if (n[2] == 0) wave = Math.sin(2 * Math.PI * n[0] * t);
+                    else if (n[2] == 1) wave = Math.signum(Math.sin(2 * Math.PI * n[0] * t));
+                    else {                                         // soft noise burst = a footstep
+                        lp += (noise.nextGaussian() * 0.6 - lp) * 0.25;
+                        wave = lp * Math.exp(-t * 38);
+                    }
+                    int v = (int) (wave * env * n[3] * 32767);
+                    out[pos++] = (byte) (v & 0xFF);
+                    out[pos++] = (byte) ((v >> 8) & 0xFF);
+                }
+            }
+            return out;
+        }
+
+        private byte[] synth(String kind) {
+            switch (kind) {
+                case "step": return synthTones(new double[][]{{0, 70, 2, 0.5}});
+                case "chime": return synthTones(new double[][]{{880, 110, 0, .26}, {1320, 220, 0, .26}});
+                case "goal": return synthTones(new double[][]{{784, 90, 0, .26}, {988, 90, 0, .26}, {1319, 260, 0, .26}});
+                case "alert": return synthTones(new double[][]{{660, 130, 1, .12}, {0, 60, 0, 0}, {660, 130, 1, .12}, {0, 60, 0, 0}, {520, 220, 1, .12}});
+                case "death": return synthTones(new double[][]{{262, 260, 0, .30}, {220, 260, 0, .30}, {165, 520, 0, .30}});
+                case "horn": return synthTones(new double[][]{{140, 320, 1, .14}, {0, 90, 0, 0}, {140, 460, 1, .14}});
+                case "cheer": return synthTones(new double[][]{{523, 110, 0, .26}, {659, 110, 0, .26}, {784, 110, 0, .26}, {1047, 340, 0, .26}});
+                default: return synthTones(new double[][]{{330, 180, 1, .12}, {262, 300, 1, .12}});    // "event"
+            }
+        }
+
+        private void playSound(String kind) {
+            if (!soundOn || soundBroken) return;
+            try {
+                javax.sound.sampled.Clip clip = sfxClips.get(kind);
+                if (clip == null) {
+                    byte[] data = synth(kind);
+                    clip = javax.sound.sampled.AudioSystem.getClip();
+                    clip.open(new javax.sound.sampled.AudioFormat(SFX_RATE, 16, 1, true, false), data, 0, data.length);
+                    sfxClips.put(kind, clip);
+                }
+                if (clip.isRunning()) clip.stop();
+                clip.setFramePosition(0);
+                clip.start();
+            } catch (Throwable t) {
+                soundBroken = true;            // no audio device: stay silent
+            }
+        }
+
+        private void setClipGain(javax.sound.sampled.Clip clip, float db) {
+            try {
+                javax.sound.sampled.FloatControl c = (javax.sound.sampled.FloatControl) clip.getControl(javax.sound.sampled.FloatControl.Type.MASTER_GAIN);
+                c.setValue(Math.max(c.getMinimum(), Math.min(c.getMaximum(), db)));
+            } catch (Throwable ignored) {
+                // no volume control on this line
+            }
+        }
+
+        private javax.sound.sampled.Clip loopClip(boolean rain) throws Exception {
+            int n = (int) SFX_RATE * 3;
+            byte[] data = new byte[n * 2];
+            Random r = new Random(rain ? 5 : 9);
+            double lp = 0;
+            for (int i = 0; i < n; i++) {
+                double v;
+                if (rain) {                                       // low-passed noise = rain-like hiss
+                    lp += (r.nextGaussian() * 0.5 - lp) * 0.35;
+                    v = lp * 0.30;
+                } else {                                          // crickets: quick 4.3 kHz chirps, three in a row, then a pause
+                    double t = (i / SFX_RATE) % 1.5;
+                    double chirp = 0;
+                    for (int k = 0; k < 3; k++) {
+                        double local = t - 0.1 - k * 0.09;
+                        if (local >= 0 && local < 0.05) chirp = Math.sin(2 * Math.PI * 4300 * local) * Math.sin(Math.PI * local / 0.05);
+                    }
+                    v = chirp * 0.07;
+                }
+                int sample = (int) (v * 32767);
+                data[2 * i] = (byte) (sample & 0xFF);
+                data[2 * i + 1] = (byte) ((sample >> 8) & 0xFF);
+            }
+            javax.sound.sampled.Clip clip = javax.sound.sampled.AudioSystem.getClip();
+            clip.open(new javax.sound.sampled.AudioFormat(SFX_RATE, 16, 1, true, false), data, 0, data.length);
+            setClipGain(clip, rain ? -6f : -2f);
+            clip.loop(javax.sound.sampled.Clip.LOOP_CONTINUOUSLY);
+            return clip;
+        }
+
+        /** Picks the background track: yard / interior, with the music ducked (or a dedicated track) for the pause menu and event cards. */
+        private void updateMusic() {
+            if (Game.screens().current() != this) return;            // the title menu runs its own music
+            Music.setMuted(!soundOn);
+            if (pauseMenuOpen) {
+                if (Music.has("pause")) { Music.play("pause"); Music.setDucked(false); }
+                else { Music.play(insideBuilding != null ? "interior" : "yard"); Music.setDucked(true); }
+            } else if (cardOpen() || endScreenOpen) {
+                if (Music.has("event")) { Music.play("event"); Music.setDucked(false); }
+                else { Music.play(insideBuilding != null ? "interior" : "yard"); Music.setDucked(true); }
+            } else {
+                Music.play(insideBuilding != null && Music.has("interior") ? "interior" : "yard");
+                Music.setDucked(false);
+            }
+        }
+
+        /** Rain hiss while it rains in the yard, crickets on calm nights; both stop indoors and while a menu is open. */
+        private void updateAmbient() {
+            boolean outdoors = insideBuilding == null && !pauseMenuOpen && !endScreenOpen && !cardOpen() && soundOn && !soundBroken;
+            boolean wantRain = outdoors && rainIntensity > 0.3f;
+            boolean wantCrickets = outdoors && !wantRain && darkness() > 0.55;
+            try {
+                if (wantRain && rainClip == null) rainClip = loopClip(true);
+                else if (!wantRain && rainClip != null) { rainClip.stop(); rainClip.close(); rainClip = null; }
+                if (wantCrickets && cricketClip == null) cricketClip = loopClip(false);
+                else if (!wantCrickets && cricketClip != null) { cricketClip.stop(); cricketClip.close(); cricketClip = null; }
+            } catch (Throwable t) {
+                soundBroken = true;
+                rainClip = null;
+                cricketClip = null;
+            }
+        }
+
+        // ---------- POP-UP TEXT + SCREEN SHAKE ----------
+        private static class PopText { float x, y; String text; Color color; long born; boolean inside; int ward, floor; }
+        private final List<PopText> popTexts = new CopyOnWriteArrayList<>();
+        private long shakeUntilNanos = 0L;
+
+        private void addPop(NavActor a, String text, Color color) {
+            PopText t = new PopText();
+            t.x = a.posX + PLAYER_WIDTH / 2f;
+            t.y = a.currentY - 14f;
+            t.text = text;
+            t.color = color;
+            t.born = System.currentTimeMillis();
+            t.inside = a.isInside;
+            t.ward = a.ward;
+            t.floor = a.floor;
+            popTexts.add(t);
+        }
+
+        private void renderPopTexts(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            boolean outdoors = insideBuilding == null;
+            for (PopText t : popTexts) {
+                long age = now - t.born;
+                if (age > 1500L) {
+                    popTexts.remove(t);
+                    continue;
+                }
+                boolean here = outdoors ? !t.inside : (t.inside && !isStorageRoom() && t.floor == currentFloor && t.ward == currentWard());
+                if (!here) continue;
+                float k = age / 1500f;
+                int alpha = Math.max(0, Math.min(255, Math.round(255 * (1f - k * k))));
+                g.setFont(new Font("SansSerif", Font.BOLD, 13));
+                int x = Math.round(t.x) - g.getFontMetrics().stringWidth(t.text) / 2, y = Math.round(t.y - k * 34);
+                g.setColor(new Color(0, 0, 0, alpha / 2));
+                g.drawString(t.text, x + 1, y + 1);
+                g.setColor(new Color(t.color.getRed(), t.color.getGreen(), t.color.getBlue(), alpha));
+                g.drawString(t.text, x, y);
+            }
+        }
+
         private void triggerDawnEvent() {
+            playSound("horn");
+            finishDayStats();                // goals + figures of the day that just ended
             day++;
+            priorityWard = -1;
+            blackoutTonight = false;
+            stormDay = false;
+            lateTruckPending = false;
+            runawayAtSeconds = -1;
             secondsRemaining = DAY_DURATION_SECONDS;
-            supplyTruckActive = true;
+            supplyTruckActive = true;                       // a late-truck event switches this off again
             supplyTruckPosX = -getArrivalTruckWidth(supplyTruckSprite);
             garbageTruckActive = true;
             garbageTruckPosX = -getArrivalTruckWidth(garbageTruckSprite) - 220;
@@ -3027,6 +6062,10 @@ public class Program {
                     p.exiting = false;
                     p.orderedToRoom = false;
                     p.need = "HEALTHY";                 // sent home with a clean bill of health
+                    p.resting = false;
+                    p.lyingDown = false;
+                    if (p.playState != 0) endPlay(p, false);
+                    p.farewell = farewellLine(p);
                     resetNav(p.nav);
                     discharged++;
                     addNotice(nameOf(p) + " finished " + QUARANTINE_DAYS + " days of quarantine - heading for the gate!",
@@ -3034,8 +6073,9 @@ public class Program {
                 }
             }
             // New patients walk in through the gate
-            for (int i = 0; i < DAILY_NEW_PATIENTS; i++) {
-                PatientData newcomer = new PatientData(nextPatientId++, 640 + i * 120, GATE_OUTSIDE_Y, false, 1);
+            final int arrivals = newPatientsToday();
+            for (int i = 0; i < arrivals; i++) {
+                PatientData newcomer = new PatientData(nextPatientId++, GATE_MOUTH_X - 18 + (i % 2) * 30, GATE_OUTSIDE_Y - 4 + (i / 2) * 15, false, 1);   // a tight queue right outside the gate
                 newcomer.arrivalDay = day;
                 newcomer.arriving = true;
                 patients.add(newcomer);
@@ -3044,18 +6084,26 @@ public class Program {
                 score += stackedTrashCount * 50;
                 stackedTrashCount = 0;
             }
-            food += 120;
-            water += 120;
-            medicine += 50;
-            materials += 40;
+            // the supply truck unloads into the STORAGE ROOM - move it to the supply line yourself (or switch on auto-restock)
+            EventCard todaysEvent = rollDawnEvent();     // may hold back the truck (late-truck event) - see buildEvent
+            if (!lateTruckPending) deliverSupplies(1.0f, "Supply truck");
             currencyPoints += 250;
-            food -= 35;
-            water -= 30;
             waste = Math.min(100, waste + 10);
             score += 150;
-            currentEvent = "DAWN (Day " + day + "): " + DAILY_NEW_PATIENTS + " new patients arrived at the gate"
+            currentEvent = "DAWN (Day " + day + "): " + arrivals + " new patients arrived at the gate"
                     + (discharged > 0 ? ", " + discharged + " finished quarantine and are leaving." : ".");
-            addNotice("DAY " + day + ": " + DAILY_NEW_PATIENTS + " new patients are arriving.", new Color(132, 207, 228));
+            addNotice("DAY " + day + ": " + arrivals + " new patients are arriving.", new Color(132, 207, 228));
+            if (day % 5 == 0 && day <= DIFFICULTY_DAYS + 5) {
+                addNotice("The outbreak is getting worse: people fall ill more often and treatments use more supplies.", new Color(240, 140, 95));
+            }
+            if (day > 1 && arrivals > 2 && (day - 1) % 8 == 0) {
+                addNotice("More people are being sent to the shelter now - make sure you have enough doctors and beds!", new Color(240, 140, 95));
+            }
+            rollDailyGoals();
+            if (endlessMode || day <= WIN_DAYS) {
+                pendingCard = todaysEvent;
+                openSummary();
+            }
         }
 
         @Override
@@ -3075,12 +6123,20 @@ public class Program {
                 scene.scale(scale, scale);
                 scene.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
                 scene.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                if (System.nanoTime() < shakeUntilNanos) {                       // screen shake (someone died)
+                    double k = (shakeUntilNanos - System.nanoTime()) / 450_000_000.0;
+                    scene.translate((Math.random() - 0.5) * 9 * k, (Math.random() - 0.5) * 9 * k);
+                }
                 renderFrame(scene);
                 if (talkTarget != null) renderTalkPanel(scene);
+                if (summaryOpen) renderSummary(scene);
+                if (decisionCard != null) renderDecision(scene);
                 if (pauseMenuOpen) renderPauseMenu(scene);
+                if (endScreenOpen) renderEndScreen(scene);
             } finally {
                 scene.dispose();
             }
+            renderTransition(g, screenWidth, screenHeight);
         }
 
         private void renderFrame(Graphics2D g) {
@@ -3096,24 +6152,37 @@ public class Program {
                 return;
             }
             if (insideBuilding != null) {
-                BufferedImage wardBg = currentFloor > 1 ? interiorUpperBgImage : interiorBgImage;
+                int ward = currentWard();
+                BufferedImage ownArt = currentFloor > 1 ? interiorUpperBg2Image : interiorBg2Image;
+                BufferedImage wardBg = ward == 1 && ownArt != null ? ownArt : (currentFloor > 1 ? interiorUpperBgImage : interiorBgImage);
                 if (wardBg != null) {
                     g.drawImage(wardBg, 0, 0, screenWidth, screenHeight, null);
                 } else {
                     g.setColor(new Color(35, 42, 50));
                     g.fillRect(0, 0, screenWidth, screenHeight);
                 }
+                if (ward == 1 && ownArt == null) {          // no separate art for ward 2: give it its own teal look
+                    g.setColor(new Color(40, 150, 140, 44));
+                    g.fillRect(0, 0, screenWidth, screenHeight);
+                }
+                g.setFont(new Font("SansSerif", Font.BOLD, 46));
+                g.setColor(new Color(255, 255, 255, 34));
+                g.drawString("WARD " + (ward + 1), 250, 640);
+                renderCanteen(g);
                 renderReceptionist(g);
                 for (PatientData p : patients) {
-                    if (p.isInside && p.floor == currentFloor) {
+                    if (p.isInside && p.floor == currentFloor && p.ward == ward) {
                         renderPatientWithSpriteAndHealth(g, (int) p.posX, (int) p.currentY, nameOf(p), p.need, p.hp, p.isFemale, p);
                     }
                 }
                 for (DoctorData doc : doctors) {
-                    if (doc.isInside && doc.floor == currentFloor) {
+                    if (doc.isInside && doc.floor == currentFloor && doc.ward == ward) {
                         renderDoctor(g, (int) doc.posX, (int) doc.currentY, "Dr. " + nameOf(doc), doc);
                     }
                 }
+                renderCanteenFront(g);
+                renderFloatTexts(g);
+                renderPatientGames(g, true);
                 renderOverseer(g, overseerX, overseerY);
             } else {
                 if (mapBgImage != null) {
@@ -3127,11 +6196,19 @@ public class Program {
                 }
                 if (supplyTruckActive) drawArrivalTruck(g, supplyTruckSprite, supplyTruckPosX, ARRIVAL_TRUCK_Y);
                 if (garbageTruckActive) drawArrivalTruck(g, garbageTruckSprite, garbageTruckPosX, ARRIVAL_TRUCK_Y);
-                if (stackedTrashCount > 0) drawStackedTrash(g, 340, 435, stackedTrashCount);
+                if (stackedTrashCount > 0) drawStackedTrash(g, (int) TRASH_PILE_X + 20, 435, stackedTrashCount);
+                renderGroundMess(g);
+                renderToolStands(g);
 
                 for (PatientData p : patients) {
                     if (!p.isInside) {
                         renderPatientWithSpriteAndHealth(g, (int) p.posX, (int) p.currentY, nameOf(p), p.need, p.hp, p.isFemale, p);
+                    }
+                }
+                renderPatientGames(g, false);
+                for (PatientData fp : patients) {
+                    if (fp.leaving && !fp.isInside && fp.farewell != null && !fp.farewell.isEmpty()) {
+                        drawSpeechBubble(g, fp.farewell, (int) fp.posX + PLAYER_WIDTH / 2, Math.max(205, (int) fp.currentY - 66));
                     }
                 }
                 for (DoctorData d : doctors) {
@@ -3144,8 +6221,11 @@ public class Program {
                     renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
                 }
                 renderOverseer(g, overseerX, overseerY);
+                renderHeldTool(g);
+                renderFallingLeaves(g);
                 renderWallOverlay(g);
                 renderPedestrians(g);   // on the pavement in front of the wall
+                renderRain(g);
                 if (darkness() > 0.01) {
                     renderNightLighting(g);
                     if (lightsOn() && isOverseerInGuardLight()) renderOverseerLightGlow(g);
@@ -3158,15 +6238,44 @@ public class Program {
         }
 
         private void renderOverlays(Graphics2D g) {
+            renderPopTexts(g);
+            renderGoalsCard(g);
             renderTutorial(g);
             renderNotices(g);
         }
 
+        /** Draws the two gate leaves (art embedded in GateArt.java). They slide apart behind the pillars as gateOpen goes 0 -> 1. */
         private void renderWallOverlay(Graphics2D g) {
-            if (wallOverlayImage == null) return;
-            int drawHeight = (int) Math.round(wallOverlayImage.getHeight() * WORLD_WIDTH / (double) wallOverlayImage.getWidth());
-            g.drawImage(wallOverlayImage, 0, WALL_OVERLAY_Y, WORLD_WIDTH, drawHeight, null);
+            if (gateLeafLeft == null && gateLeafRight == null && !gateArtFailed) {
+                try {
+                    BufferedImage art = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(
+                            java.util.Base64.getDecoder().decode(GateArt.PNG_BASE64)));
+                    // shrink the art (vertically) so the gate is no taller than the pillars + a little arch
+                    java.awt.Image small = art.getScaledInstance(art.getWidth(), GATE_DRAW_HEIGHT, java.awt.Image.SCALE_AREA_AVERAGING);
+                    BufferedImage scaled = new BufferedImage(art.getWidth(), GATE_DRAW_HEIGHT, BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D sg = scaled.createGraphics();
+                    sg.drawImage(small, 0, 0, null);
+                    sg.dispose();
+                    int half = scaled.getWidth() / 2;
+                    gateLeafLeft = scaled.getSubimage(0, 0, half, scaled.getHeight());
+                    gateLeafRight = scaled.getSubimage(half, 0, scaled.getWidth() - half, scaled.getHeight());
+                } catch (Exception e) {
+                    gateArtFailed = true;
+                }
+            }
+            if (gateLeafLeft == null) return;
+            int leftW = gateLeafLeft.getWidth(), rightW = gateLeafRight.getWidth();
+            int slide = Math.round((leftW + 2) * Math.max(0f, Math.min(1f, gateOpen)));
+            java.awt.Shape oldClip = g.getClip();
+            g.setClip(GateArt.X, GATE_DRAW_Y, leftW, GATE_DRAW_HEIGHT);
+            g.drawImage(gateLeafLeft, GateArt.X - slide, GATE_DRAW_Y, null);
+            g.setClip(GateArt.X + leftW, GATE_DRAW_Y, rightW, GATE_DRAW_HEIGHT);
+            g.drawImage(gateLeafRight, GateArt.X + leftW + slide, GATE_DRAW_Y, null);
+            g.setClip(oldClip);
         }
+        private boolean gateArtFailed = false;
+        private static final int GATE_DRAW_HEIGHT = 130;                                         // drawn height (art is 196 tall): lower = smaller gate
+        private static final int GATE_DRAW_Y = GateArt.Y + GateArt.HEIGHT - GATE_DRAW_HEIGHT;     // keeps the bottom on the wall base
 
         private final java.util.Map<BufferedImage, double[]> torchTipCache = new java.util.IdentityHashMap<>();
 
@@ -3218,7 +6327,8 @@ public class Program {
                 double alongBeam = toPlayerX * dx + toPlayerY * dy;
                 double acrossBeam = Math.abs(toPlayerX * -dy + toPlayerY * dx);
                 double beamHalfWidth = 7 + (42 - 7) * Math.max(0, Math.min(1, alongBeam / 150.0));
-                if (alongBeam >= 0 && alongBeam <= 150 && acrossBeam <= beamHalfWidth) return true;
+                if (alongBeam >= 0 && alongBeam <= 150 && acrossBeam <= beamHalfWidth
+                        && lightReach(originX, originY, playerX, playerY) >= 1.0) return true;       // a wall in between blocks the light
             }
             return false;
         }
@@ -3239,6 +6349,12 @@ public class Program {
             double lamp = smooth((dark - 0.3) / 0.4);          // lights fade on as it gets dark
             lighting.setColor(new Color(8, 13, 30, (int) Math.round(125 * dark)));
             lighting.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            if (blackoutTonight && dark > 0.3) {             // storm blackout: no lamps, much darker
+                lighting.setColor(new Color(2, 4, 14, (int) Math.round(105 * dark)));
+                lighting.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+                lighting.dispose();
+                return;
+            }
             if (lamp <= 0.01) {
                 lighting.dispose();
                 return;
@@ -3266,14 +6382,7 @@ public class Program {
                 double[] origin = guardBeamOrigin(guard);
                 double originX = origin[0];
                 double originY = origin[1];
-                double px = -dy, py = dx;
-                int[] xs = {(int) (originX - px * 7),
-                        (int) (originX + dx * 150 + px * 42),
-                        (int) (originX + dx * 150 - px * 42)};
-                int[] ys = {(int) (originY - py * 7),
-                        (int) (originY + dy * 150 + py * 42),
-                        (int) (originY + dy * 150 - py * 42)};
-                lighting.fillPolygon(xs, ys, 3);
+                lighting.fillPolygon(beamPolygon(originX, originY, dx, dy));       // cut short by walls and buildings
             }
 
             for (RoadTrafficCar car : roadTraffic) {
@@ -3438,7 +6547,7 @@ public class Program {
             g.setColor(new Color(0, 0, 0, 165));
             g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
             int rows = PAUSE_ITEMS.length, rowH = 54;
-            int panelW = 540, panelH = 96 + rows * rowH + 74;
+            int panelW = 540, panelH = 96 + rows * rowH + 104;
             int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
             g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 252), px, py + panelH, new Color(20, 36, 49, 250)));
             g.fillRoundRect(px, py, panelW, panelH, 16, 16);
@@ -3451,7 +6560,9 @@ public class Program {
             g.drawString("PAUSED", px + 26, py + 46);
             g.setFont(new Font("SansSerif", Font.PLAIN, 12));
             g.setColor(new Color(163, 188, 196));
-            g.drawString("Day " + day + "  ·  " + patients.size() + " residents  ·  score " + String.format("%,d", score), px + 26, py + 68);
+            g.drawString((endlessMode ? "Day " + day + "  ·  endless  ·  saved " + dischargedCount + "  ·  lost " + (lostCount - lostBaseline) + "/" + LOSE_DEATHS
+                    : "Day " + day + "/" + WIN_DAYS + "  ·  saved " + dischargedCount + "/" + WIN_DISCHARGED + "  ·  lost " + lostCount + "/" + LOSE_DEATHS)
+                    + "  ·  score " + String.format("%,d", score), px + 26, py + 68);
 
             for (int i = 0; i < rows; i++) {
                 int ry = py + 86 + i * rowH;
@@ -3472,6 +6583,8 @@ public class Program {
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(244, 183, 127));
             g.drawString("W / S  SELECT     E / ENTER  CONFIRM     BACKSPACE  RESUME", px + 26, fy + 14);
+            g.setColor(new Color(214, 190, 170));
+            drawFittedString(g, "IN MEMORY:  " + (memorial.isEmpty() ? "nobody lost yet." : memorialSummary()), px + 26, fy + 66, panelW - 52, new Font("SansSerif", Font.PLAIN, 11));
             if (!pauseMessage.isEmpty()) {
                 g.setFont(new Font("SansSerif", Font.BOLD, 12));
                 g.setColor(new Color(245, 200, 112));
@@ -3502,6 +6615,131 @@ public class Program {
         }
 
         /** Writes the whole shelter to ~/.quarantine_haven/savegame.properties. Returns false if that failed. */
+        /**
+         * Called by the main menu's "New Game" (after the player confirmed): wipes the save file and puts everything back
+         * to day 1 - supplies, staff, patients, weather, tutorial and all.
+         */
+        public synchronized void startNewGame() {
+            try {
+                Files.deleteIfExists(savePath());
+            } catch (Exception ignored) {
+                // nothing to delete
+            }
+            long now = System.currentTimeMillis();
+            transitionStartNanos = 0L;
+            transitionAction = null;
+            pauseMenuOpen = false;
+            pauseConfirmErase = false;
+            hirePanelOpen = false;
+            storagePanelOpen = false;
+            talkTarget = null;
+            skipSaveOnExit = false;
+
+            day = 1;
+            score = 300;
+            currencyPoints = 500;
+            power = 98;
+            waste = 22;
+            stackedTrashCount = 0;
+            food = 120;
+            water = 120;
+            medicine = 60;
+            materials = 40;
+            secondsRemaining = DAY_DURATION_SECONDS;
+            lastTickTime = now;
+            lastAutosaveMillis = now;
+            int[] startStored = {200, 200, 100, 60};
+            int[] startRestock = {120, 120, 60, 40};
+            for (int i = 0; i < 4; i++) {
+                storedStock[i] = startStored[i];
+                restockBelow[i] = startRestock[i];
+                autoRestock[i] = false;
+                lowSupplyWarned[i] = false;
+            }
+            storageLastAction = "";
+            storagePanelRow = 0;
+
+            nextPatientId = 1;
+            dischargedCount = 0;
+            lostCount = 0;
+            endlessMode = false;
+            lostBaseline = 0;
+            wonGrade = "";
+            memorial.clear();
+            endScreenOpen = false;
+            runWon = false;
+            departedPatients.clear();
+            patients.clear();
+            doctors.clear();
+            guards.clear();
+            receptionists.clear();
+            notices.clear();
+            float[][] startSpots = {{360, 400}, {620, 392}, {820, 408}};
+            for (int i = 0; i < START_PATIENTS; i++) {
+                PatientData pd = new PatientData(nextPatientId++, startSpots[i][0], startSpots[i][1], false, 1);
+                pd.needTimer = now;
+                patients.add(pd);
+            }
+            doctors.add(new DoctorData(300, 430, false, 1));
+            DoctorData wardTwoDoctor = new DoctorData(400, 450, true, 2);
+            wardTwoDoctor.ward = 1;
+            doctors.add(wardTwoDoctor);
+            guards.add(new GuardData(208, 440));
+            guards.add(new GuardData(600, 450));
+            for (GuardData guard : guards) guard.flashlightAngle = Math.PI / 2;
+            for (int w = 0; w < 2; w++) for (int f = 1; f <= 3; f++) receptionists.add(new ReceptionistData(RECEPTION_X, RECEPTION_Y, f, w));
+
+            // weather and yard
+            puddles.clear();
+            fallingLeaves.clear();
+            leafPiles.clear();
+            weather = WEATHER_CLEAR;
+            rainIntensity = 0f;
+            rainEndedMillis = 0L;
+            nextWeatherChangeMillis = now + 75_000L;
+            nextPuddleMillis = 0L;
+            overseerTool = TOOL_NONE;
+
+            // the overseer, trucks and hiring
+            overseerX = 580;
+            overseerY = 420;
+            insideBuilding = null;
+            currentFloor = 1;
+            supplyTruckActive = false;
+            garbageTruckActive = false;
+            hireVehicleActive = false;
+            hirePendingSpawn = false;
+            hiredRoleName = "";
+            hireDelivered = false;
+
+            // the tutorial starts over
+            tutorialActive = true;
+            tutorialStep = 0;
+            tutorialStepStartMillis = now;
+            tutMoveDist = 0f;
+            tutEnteredWard = false;
+            tutEnteredStorage = false;
+            tutHireSeen = false;
+            tutDoctorPressed = false;
+            tutRecallPressed = false;
+            java.util.Arrays.fill(tutTaskPressed, false);
+            tutPatient = null;
+
+            popTexts.clear();
+            summaryOpen = false;
+            decisionCard = null;
+            pendingCard = null;
+            priorityWard = -1;
+            lateTruckPending = false;
+            blackoutTonight = false;
+            stormDay = false;
+            runawayAtSeconds = -1;
+            lastEventType = -1;
+            rollDailyGoals();
+            currentEvent = "Welcome to Quarantine Haven! Follow the tutorial card (press T to skip it).";
+            addNotice("New game started. Goal: survive " + WIN_DAYS + " days or send " + WIN_DISCHARGED + " residents home.", new Color(132, 214, 165));
+        }
+
         private synchronized boolean saveGame() {
             try {
                 Properties pr = new Properties();
@@ -3518,10 +6756,22 @@ public class Program {
                 put(pr, "secondsRemaining", secondsRemaining);
                 put(pr, "overseerX", overseerX);
                 put(pr, "overseerY", overseerY);
+                put(pr, "overseerTool", overseerTool);
                 put(pr, "insideBuilding", insideBuilding == null ? "" : insideBuilding);
                 put(pr, "currentFloor", currentFloor);
                 put(pr, "nextPatientId", nextPatientId);
                 put(pr, "dischargedCount", dischargedCount);
+                put(pr, "lateTruckPending", lateTruckPending);
+                put(pr, "blackoutTonight", blackoutTonight);
+                put(pr, "priorityWard", priorityWard);
+                put(pr, "lostCount", lostCount);
+                put(pr, "endless", endlessMode);
+                put(pr, "lostBaseline", lostBaseline);
+                put(pr, "wonGrade", wonGrade);
+                put(pr, "memorialCount", memorial.size());
+                for (int mi = 0; mi < memorial.size(); mi++) {
+                    put(pr, "memorial." + mi, memorial.get(mi).name + "|" + memorial.get(mi).day + "|" + memorial.get(mi).cause);
+                }
                 put(pr, "tutorialActive", tutorialActive);
                 put(pr, "tutorialStep", tutorialStep);
                 int pendingTrash = stackedTrashCount;
@@ -3542,6 +6792,7 @@ public class Program {
                     put(pr, k + "y", pd.currentY);
                     put(pr, k + "inside", pd.isInside);
                     put(pr, k + "floor", pd.floor);
+                    put(pr, k + "ward", pd.ward);
                     put(pr, k + "need", pd.need);
                     put(pr, k + "hp", pd.hp);
                     put(pr, k + "arrivalDay", pd.arrivalDay);
@@ -3561,6 +6812,8 @@ public class Program {
                     put(pr, k + "name", pd.name);
                     put(pr, k + "likes", pd.likes);
                     put(pr, k + "restless", pd.restless);
+                    put(pr, k + "waiting", pd.waitingFor);
+                    put(pr, k + "chats", pd.chatCount);
                     n++;
                 }
                 put(pr, "patientCount", n);
@@ -3571,6 +6824,7 @@ public class Program {
                     put(pr, k + "y", dd.currentY);
                     put(pr, k + "inside", dd.isInside);
                     put(pr, k + "floor", dd.floor);
+                    put(pr, k + "ward", dd.ward);
                     put(pr, k + "name", nameOf(dd));
                     put(pr, k + "likes", likesOf(dd));
                     n++;
@@ -3582,11 +6836,17 @@ public class Program {
                     put(pr, k + "x", (gd.inStorage || gd.carrying) ? TRASH_DOOR_X : gd.posX);
                     put(pr, k + "y", (gd.inStorage || gd.carrying) ? TRASH_DOOR_Y : gd.currentY);
                     put(pr, k + "angle", gd.flashlightAngle);
+                    put(pr, k + "duty", gd.duty);
                     put(pr, k + "name", nameOf(gd));
                     put(pr, k + "likes", likesOf(gd));
                     n++;
                 }
                 put(pr, "guardCount", n);
+                for (int ri = 0; ri < receptionists.size(); ri++) {
+                    ReceptionistData rd = receptionists.get(ri);
+                    put(pr, "receptionist." + ri + ".name", nameOf(rd));
+                    put(pr, "receptionist." + ri + ".likes", likesOf(rd));
+                }
 
                 Path file = savePath();
                 Files.createDirectories(file.getParent());
@@ -3630,6 +6890,25 @@ public class Program {
                 stackedTrashCount = getI(pr, "stackedTrashCount", 0);
                 nextPatientId = getI(pr, "nextPatientId", nextPatientId);
                 dischargedCount = getI(pr, "dischargedCount", 0);
+                lateTruckPending = getB(pr, "lateTruckPending", false);
+                blackoutTonight = getB(pr, "blackoutTonight", false);
+                priorityWard = getI(pr, "priorityWard", -1);
+                lostCount = getI(pr, "lostCount", 0);
+                endlessMode = getB(pr, "endless", false);
+                lostBaseline = getI(pr, "lostBaseline", 0);
+                wonGrade = pr.getProperty("wonGrade", "");
+                memorial.clear();
+                int memCount = getI(pr, "memorialCount", 0);
+                for (int mi = 0; mi < memCount; mi++) {
+                    String[] parts = pr.getProperty("memorial." + mi, "").split("\\|");
+                    if (parts.length < 3) continue;
+                    Memorial mm = new Memorial();
+                    mm.name = parts[0];
+                    mm.day = Integer.parseInt(parts[1].trim());
+                    mm.cause = parts[2];
+                    memorial.add(mm);
+                }
+                endScreenOpen = false;
                 for (int i = 0; i < 4; i++) {
                     storedStock[i] = getI(pr, "stock." + i, storedStock[i]);
                     autoRestock[i] = getB(pr, "autoRestock." + i, autoRestock[i]);
@@ -3659,6 +6938,9 @@ public class Program {
                     pd.targetY = getF(pr, k + "ty", pd.currentY);
                     pd.name = pr.getProperty(k + "name", "");
                     pd.likes = pr.getProperty(k + "likes", "");
+                    pd.waitingFor = pr.getProperty(k + "waiting", "");
+                    pd.chatCount = getI(pr, k + "chats", 0);
+                    pd.ward = getI(pr, k + "ward", 0);
                     patients.add(pd);
                     ensurePatientTraits(pd);                 // fills a missing name / likes, rolls restlessness
                     if (pr.getProperty(k + "restless") != null) pd.restless = getB(pr, k + "restless", pd.restless);
@@ -3670,6 +6952,7 @@ public class Program {
                     DoctorData dd = new DoctorData(getF(pr, k + "x", 300f), getF(pr, k + "y", 430f),
                             getB(pr, k + "inside", false), getI(pr, k + "floor", 1));
                     dd.name = pr.getProperty(k + "name", "");
+                    dd.ward = getI(pr, k + "ward", 0);
                     dd.likes = pr.getProperty(k + "likes", "");
                     doctors.add(dd);
                 }
@@ -3679,11 +6962,18 @@ public class Program {
                     String k = "guard." + i + ".";
                     GuardData gd = new GuardData(getF(pr, k + "x", 600f), getF(pr, k + "y", 450f));
                     gd.flashlightAngle = getF(pr, k + "angle", (float) (Math.PI / 2));
+                    gd.duty = getI(pr, k + "duty", 0);
                     gd.name = pr.getProperty(k + "name", "");
                     gd.likes = pr.getProperty(k + "likes", "");
                     guards.add(gd);
                 }
 
+                for (int ri = 0; ri < receptionists.size(); ri++) {
+                    ReceptionistData rd = receptionists.get(ri);
+                    rd.name = pr.getProperty("receptionist." + ri + ".name", rd.name);
+                    rd.likes = pr.getProperty("receptionist." + ri + ".likes", rd.likes);
+                }
+                overseerTool = Math.max(0, Math.min(2, getI(pr, "overseerTool", 0)));
                 String building = pr.getProperty("insideBuilding", "");
                 insideBuilding = building.isEmpty() ? null : building;
                 currentFloor = getI(pr, "currentFloor", 1);
@@ -3790,6 +7080,9 @@ public class Program {
             if (insideBuilding == null) {
                 int entrance = nearbyBuildingEntrance(playerBounds);
                 if (entrance >= 0) prompt = "E  ENTER " + buildingNames[entrance];
+                int standIdx = nearbyToolStand(playerBounds);
+                if (prompt == null && standIdx >= 0) prompt = (overseerTool == standIdx + 1 ? "E  PUT BACK " : "E  TAKE ") + TOOL_NAMES[standIdx + 1];
+                if (prompt == null && toolTargetNear()) prompt = overseerTool == TOOL_MOP ? "F  MOP THE PUDDLE" : "F  SWEEP THE LEAVES";
             } else if (isStorageRoom()) {
                 if (!storagePanelOpen) prompt = storagePromptFor(playerBounds);
             } else if (playerBounds.intersects(indoorStairsUp)) {
@@ -3841,7 +7134,7 @@ public class Program {
                 renderInteriorHud(g);
                 return;
             }
-            int panelX = 24, panelY = 18, panelWidth = 1152, panelHeight = 140;
+            int panelX = 24, panelY = 18, panelWidth = 1152, panelHeight = 112;
             g.setPaint(new GradientPaint(panelX, panelY, new Color(15, 27, 40, 246),
                     panelX, panelY + panelHeight, new Color(20, 36, 49, 238)));
             g.fillRoundRect(panelX, panelY, panelWidth, panelHeight, 14, 14);
@@ -3868,11 +7161,21 @@ public class Program {
             g.setColor(new Color(209, 232, 222));
             drawFittedString(g, location, locationX + 26, panelY + 39,
                     locationWidth - 36, new Font("SansSerif", Font.BOLD, 12));
+            // only a small "holding" pill - weather and stock levels are no longer on the screen
+            if (overseerTool != TOOL_NONE) {
+                g.setColor(new Color(27, 53, 62, 230));
+                g.fillRoundRect(panelX + 290, panelY + 19, 270, 30, 10, 10);
+                g.setColor(new Color(244, 153, 75));
+                g.fillOval(panelX + 301, panelY + 30, 8, 8);
+                g.setColor(new Color(209, 232, 222));
+                drawFittedString(g, "HOLDING " + TOOL_NAMES[overseerTool] + "  ·  F  USE",
+                        panelX + 316, panelY + 39, 236, new Font("SansSerif", Font.BOLD, 11));
+            }
             g.setColor(new Color(92, 119, 132, 170));
             g.drawLine(panelX + 18, panelY + 57, panelX + panelWidth - 18, panelY + 57);
             String[] metricLabels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
             String[] metricValues = {
-                    String.format("%02d", day), String.valueOf(patients.size()),
+                    endlessMode ? String.format("%02d  ∞", day) : String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)
             };
@@ -3895,52 +7198,42 @@ public class Program {
                 g.setFont(new Font("SansSerif", Font.BOLD, 20));
                 g.setColor(metricColors[i]);
                 g.drawString(metricValues[i], x + 16, panelY + 99);
+                if (i == 1) {      // run goal + losses next to the resident count
+                    int vw = g.getFontMetrics().stringWidth(metricValues[i]);
+                    g.setFont(new Font("SansSerif", Font.BOLD, 10));
+                    g.setColor(new Color(240, 214, 160));
+                    g.drawString(endlessMode ? "SAVED " + dischargedCount : "SAVED " + dischargedCount + "/" + WIN_DISCHARGED, x + 16 + vw + 10, panelY + 90);
+                    g.setColor(lostCount - lostBaseline > 0 ? new Color(240, 140, 115) : new Color(151, 177, 188));
+                    g.drawString("LOST " + (lostCount - lostBaseline) + "/" + LOSE_DEATHS, x + 16 + vw + 10, panelY + 102);
+                }
             }
-            g.setColor(new Color(92, 119, 132, 150));
-            g.drawLine(panelX + 18, panelY + 108, panelX + panelWidth - 18, panelY + 108);
-            drawResourceCounter(g, panelX + 22, panelY + 130, "FOOD", food, new Color(109, 198, 146), storedStock[0], 143);
-            drawResourceCounter(g, panelX + 165, panelY + 130, "WATER", water, new Color(105, 186, 225), storedStock[1], 143);
-            drawResourceCounter(g, panelX + 308, panelY + 130, "MEDICINE", medicine, new Color(226, 138, 128), storedStock[2], 167);
-            drawResourceCounter(g, panelX + 475, panelY + 130, "MATERIALS", materials, new Color(215, 184, 126), storedStock[3], 250);
-            int wasteX = panelX + 731;
-            g.setFont(new Font("SansSerif", Font.BOLD, 10));
-            g.setColor(new Color(166, 188, 194));
-            g.drawString("WASTE", wasteX, panelY + 129);
-            g.setFont(new Font("SansSerif", Font.BOLD, 12));
-            g.setColor(new Color(231, 237, 230));
-            g.drawString(waste + "%  ·  " + stackedTrashCount + " PILES", wasteX + 47, panelY + 130);
-            int wasteBarX = wasteX + 190;
-            int wasteBarWidth = panelX + panelWidth - 20 - wasteBarX;
-            g.setColor(new Color(6, 13, 20, 220));
-            g.fillRoundRect(wasteBarX, panelY + 121, wasteBarWidth, 11, 8, 8);
-            g.setPaint(new GradientPaint(wasteBarX, panelY + 121, new Color(79, 185, 141),
-                    wasteBarX + wasteBarWidth, panelY + 121, new Color(225, 112, 83)));
-            g.fillRoundRect(wasteBarX, panelY + 121,
-                    Math.max(0, Math.min(wasteBarWidth, wasteBarWidth * waste / 100)), 11, 8, 8);
+            // the two info strips sit at the bottom-left so the basketball court stays visible
+            int stripY = WORLD_HEIGHT - 38;
             g.setColor(new Color(8, 15, 23, 224));
-            g.fillRoundRect(24, 169, 620, 30, 9, 9);
+            g.fillRoundRect(24, stripY, 520, 30, 9, 9);
             g.setColor(new Color(244, 153, 75));
-            g.fillRoundRect(24, 169, 3, 30, 3, 3);
+            g.fillRoundRect(24, stripY, 3, 30, 3, 3);
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(244, 183, 127));
-            g.drawString("LATEST", 39, 188);
-            drawFittedString(g, currentEvent, 89, 188, 540,
+            g.drawString("LATEST", 39, stripY + 19);
+            drawFittedString(g, currentEvent, 89, stripY + 19, 445,
                     new Font("SansSerif", Font.PLAIN, 10));
+            int playY = stripY - 36;
             g.setColor(new Color(8, 15, 23, 224));
-            g.fillRoundRect(654, 169, 522, 30, 9, 9);
+            g.fillRoundRect(24, playY, 520, 30, 9, 9);
             g.setColor(new Color(107, 177, 196));
-            g.fillRoundRect(654, 169, 3, 30, 3, 3);
+            g.fillRoundRect(24, playY, 3, 30, 3, 3);
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(151, 177, 188));
-            g.drawString("PLAY", 669, 188);
-            String controlSummary = "WASD MOVE  ·  E INTERACT  ·  1–3 TASKS  ·  4 DOC  ·  5 RECALL  ·  H HIRE  ·  BKSP PAUSE";
-            drawFittedString(g, controlSummary, 700, 188, 375,
+            g.drawString("PLAY", 39, playY + 19);
+            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL DOC · 5 RECALL · H HIRE · BKSP PAUSE · M MUTE";
+            drawFittedString(g, controlSummary, 72, playY + 19, 380,
                     new Font("SansSerif", Font.PLAIN, 9));
             String displayMode = Game.config().graphics().getDisplayMode() == DisplayMode.FULLSCREEN
                     ? "F11 FULLSCREEN" : "F11 WINDOWED";
             g.setFont(new Font("SansSerif", Font.BOLD, 9));
             g.setColor(new Color(151, 177, 188));
-            g.drawString(displayMode, 1090, 188);
+            g.drawString(displayMode, 456, playY + 19);
         }
 
         private void renderInteriorHud(Graphics2D g) {
@@ -3960,7 +7253,7 @@ public class Program {
             drawFittedString(g, location, panelX + panelWidth - 360, panelY + 24, 340,
                     new Font("SansSerif", Font.BOLD, 11));
             String[] labels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
-            String[] values = {String.format("%02d", day), String.valueOf(patients.size()),
+            String[] values = {endlessMode ? String.format("%02d ∞", day) : String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)};
             Color[] colors = {new Color(244, 174, 103), new Color(213, 231, 235),
@@ -3976,13 +7269,15 @@ public class Program {
                 g.setColor(colors[i]);
                 g.drawString(values[i], x, panelY + 62);
             }
-            drawResourceCounter(g, panelX + 536, panelY + 84, "FOOD", food, new Color(109, 198, 146), storedStock[0], 131);
-            drawResourceCounter(g, panelX + 667, panelY + 84, "WATER", water, new Color(105, 186, 225), storedStock[1], 139);
-            drawResourceCounter(g, panelX + 806, panelY + 84, "MEDICINE", medicine, new Color(226, 138, 128), storedStock[2], 172);
-            drawResourceCounter(g, panelX + 978, panelY + 84, "MATERIALS", materials, new Color(215, 184, 126), storedStock[3], 200);
-            g.setFont(new Font("SansSerif", Font.BOLD, 9));
-            g.setColor(new Color(166, 188, 194));
-            g.drawString("WASTE " + waste + "%  ·  " + stackedTrashCount + " PILES", panelX + 536, panelY + 61);
+            if (isStorageRoom()) {   // the stock board lives in the storage room only
+                drawResourceCounter(g, panelX + 536, panelY + 84, "FOOD", food, new Color(109, 198, 146), storedStock[0], 131);
+                drawResourceCounter(g, panelX + 667, panelY + 84, "WATER", water, new Color(105, 186, 225), storedStock[1], 139);
+                drawResourceCounter(g, panelX + 806, panelY + 84, "MEDICINE", medicine, new Color(226, 138, 128), storedStock[2], 172);
+                drawResourceCounter(g, panelX + 978, panelY + 84, "MATERIALS", materials, new Color(215, 184, 126), storedStock[3], 200);
+                g.setFont(new Font("SansSerif", Font.BOLD, 9));
+                g.setColor(new Color(166, 188, 194));
+                g.drawString("WASTE " + waste + "%  ·  " + stackedTrashCount + " PILES", panelX + 536, panelY + 61);
+            }
             if (isStorageRoom()) {
                 g.setColor(new Color(8, 15, 23, 224));
                 g.fillRoundRect(panelX, panelY + panelHeight + 8, 620, 28, 9, 9);
@@ -4063,7 +7358,7 @@ public class Program {
             } else {
                 renderCharacterBadge(g, x, y, Color.GREEN, label, "DOC");
             }
-            drawEntityLabel(g, label, x + PLAYER_WIDTH / 2, y + 42, new Color(225, 245, 241));
+            drawEntityLabel(g, doctor != null && doctor.state == 3 ? label + " [CALLED]" : label, x + PLAYER_WIDTH / 2, y + 42, new Color(225, 245, 241));
         }
 
         private BufferedImage currentPatientFrame(PatientData patient) {
@@ -4086,9 +7381,19 @@ public class Program {
 
         private void renderPatientWithSpriteAndHealth(Graphics2D g, int x, int y, String label, String need, float hp,
                                                       boolean isFemale, PatientData patient) {
+            boolean seated = patient != null && patient.canteenState == 2 && patient.isInside;
+            if (seated) y += 6;                                  // sits down on the chair
             BufferedImage sheet = isFemale ? femalePatientSheet : malePatientSheet;
             BufferedImage frame = patient != null ? currentPatientFrame(patient) : null;
-            if (frame != null) {
+            boolean lying = patient != null && patient.lyingDown && frame != null;
+            if (lying && patient.roomIndex >= 0) {                  // lie exactly on their bed, not beside it
+                float[] bed = bedCenter(patient.roomIndex);
+                x = Math.round(bed[0] - PLAYER_WIDTH / 2f);
+                y = Math.round(bed[1] - 6f);
+            }
+            if (lying) {
+                drawLyingFrame(g, frame, x, y, patient);
+            } else if (frame != null) {
                 drawAnimatedFrame(g, frame, x, y, 52);
             } else if (sheet != null) {
                 drawCharacterSprite(g, sheet, x, y, 52);
@@ -4097,15 +7402,22 @@ public class Program {
                 renderCharacterBadge(g, x, y, badgeColor, label, "PAT");
             }
             g.setColor(new Color(9, 16, 24, 220));
-            g.fillRoundRect(x - 5, y - 40, 36, 6, 5, 5);
+            int barY = lying ? y - 14 : y - 40;
+            g.fillRoundRect(x - 5, barY, 36, 6, 5, 5);
             g.setColor(hp > 50 ? Color.GREEN : (hp > 25 ? Color.YELLOW : Color.RED));
-            g.fillRoundRect(x - 4, y - 39, (int) (34 * (Math.max(0, hp) / 100.0f)), 4, 4, 4);
+            g.fillRoundRect(x - 4, barY + 1, (int) (34 * (Math.max(0, hp) / 100.0f)), 4, 4, 4);
+            if (!seated) drawPatientTag(g, x, y, label, need, patient);
+        }
+
+        /** The "[STATUS] day/5" label under a resident. */
+        private void drawPatientTag(Graphics2D g, int x, int y, String label, String need, PatientData patient) {
             boolean leaving = patient != null && patient.leaving;
-            String status = leaving ? "DISCHARGED" : (patient != null && patient.escaping) ? "ESCAPING!" : (patient != null && patient.escorted) ? "ESCORTED" : need;
+            String status = leaving ? "DISCHARGED" : (patient != null && patient.escaping) ? "ESCAPING!" : (patient != null && patient.escorted) ? "ESCORTED" : (patient != null && isCritical(patient)) ? "CRITICAL!" : (patient != null && patient.resting) ? "RESTING" : need;
             String days = patient == null ? ""
                     : "  " + Math.max(1, Math.min(QUARANTINE_DAYS, day - patient.arrivalDay + 1)) + "/" + QUARANTINE_DAYS;
             drawEntityLabel(g, label + " [" + status + "]" + days, x + PLAYER_WIDTH / 2, y + 42,
                     leaving ? new Color(160, 235, 180)
+                            : (patient != null && isCritical(patient)) ? new Color(255, 140, 120)
                             : need.equals("HEALTHY") ? new Color(229, 237, 226) : new Color(255, 222, 149));
         }
 
@@ -4139,6 +7451,15 @@ public class Program {
                 renderCharacterBadge(g, x, y, Color.BLUE, label, "GRD");
             }
             if (guard != null && guard.carrying) drawStackedTrash(g, x + 12, y - 8, 1);   // bag in his hands
+            if (guard != null && (guard.taskState == 8 || guard.taskState == 9)) {         // mop / broom in his hands
+                double swing = guard.cleanStartMillis != 0L ? Math.sin(System.currentTimeMillis() / 110.0) * 0.6 : 0;
+                Graphics2D t = (Graphics2D) g.create();
+                t.translate(x + 24, y + PLAYER_HEIGHT - 2);
+                t.rotate(0.35 + swing);
+                drawToolShape(t, guard.taskState == 8 ? TOOL_MOP : TOOL_BROOM);
+                t.dispose();
+                label = label + (guard.taskState == 8 ? " - mopping" : " - sweeping");
+            }
             drawEntityLabel(g, label, x + PLAYER_WIDTH / 2, y + 42, new Color(231, 235, 249));
         }
 
