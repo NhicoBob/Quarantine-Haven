@@ -1870,8 +1870,8 @@ public class Program {
                     trimTransparent(loadImage("/road_car_white_suv.png")),
                     flipHorizontally(trimTransparent(loadImage("/road_car_blue.png"))),
                     trimTransparent(loadImage("/road_car_red.png")),
-                    trimTransparent(loadImage("/road_car_silver.png")),
-                    flipHorizontally(trimTransparent(loadImage("/road_car_green_van.png")))
+                    trimTransparent(loadImage("/road_car_green_van.png")),
+                    flipHorizontally(trimTransparent(loadImage("/road_car_silver.png")))
             };
             nextRoadTrafficSpawn = System.currentTimeMillis() + 300 + roadTrafficRandom.nextInt(900);
 
