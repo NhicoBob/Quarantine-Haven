@@ -1784,7 +1784,13 @@ public class Program {
             boolean movingRight;
             int variant;
             long animOffsetMillis;
+            int umbrella;          // 0..UMBRELLA_COLORS.length-1 = umbrella colour, -1 = holds a newspaper over the head instead
+            float pace;            // personal walking speed factor
         }
+        private static final Color[][] UMBRELLA_COLORS = {      // canopy, rib/shade
+                {new Color(40, 62, 120), new Color(24, 38, 84)}, {new Color(176, 52, 56), new Color(120, 30, 36)},
+                {new Color(222, 178, 60), new Color(158, 120, 34)}, {new Color(58, 128, 96), new Color(34, 84, 62)},
+                {new Color(70, 74, 86), new Color(40, 42, 52)}, {new Color(150, 90, 170), new Color(98, 56, 118)}};
         private final List<Pedestrian> pedestrians = new CopyOnWriteArrayList<>();
         private final Random pedestrianRandom = new Random();
         private BufferedImage[][] pedestrianFramesRight = new BufferedImage[PEDESTRIAN_VARIANTS][];
@@ -1965,9 +1971,9 @@ public class Program {
         private List<StaffUnit> staffList = new ArrayList<>();
 
         private final Rectangle[] buildingWalls = {
-                new Rectangle(122, 42, 174, 238), new Rectangle(122, 280, 62, 58), new Rectangle(234, 280, 62, 58),
-                new Rectangle(322, 42, 177, 238), new Rectangle(322, 280, 64, 58), new Rectangle(435, 280, 64, 58),
-                new Rectangle(522, 42, 177, 238), new Rectangle(522, 280, 64, 58), new Rectangle(637, 280, 62, 58)
+                new Rectangle(122, 42, 174, 238), new Rectangle(122, 280, 62, 22), new Rectangle(234, 280, 62, 22),
+                new Rectangle(322, 42, 177, 238), new Rectangle(322, 280, 64, 22), new Rectangle(435, 280, 64, 22),
+                new Rectangle(522, 42, 177, 238), new Rectangle(522, 280, 64, 22), new Rectangle(637, 280, 62, 22)
         };
         private final Rectangle[] buildingEntrances = {
                 new Rectangle(181, 265, 54, 103),
@@ -1978,7 +1984,7 @@ public class Program {
         private final String[] buildingNames = {"PATIENT WARD 1", "PATIENT WARD 2", STORAGE_ROOM_NAME}; // 3rd building = storage room
         // the small building at the lower left is solid all the way across (art spans x 137-288, y 380-462)
         private final Rectangle[] lowerBuildingWalls = {
-                new Rectangle(134, 378, 158, 86)
+                new Rectangle(134, 380, 154, 84)
         };
         private final Rectangle bottomWallLeft = new Rectangle(74, 470, 486, 100);
         private final Rectangle bottomWallRight = new Rectangle(886, 470, 234, 100);
@@ -1987,9 +1993,13 @@ public class Program {
         private final Rectangle leftWall = new Rectangle(74, 42, 48, 428);
         private final Rectangle rightFence = new Rectangle(1086, 42, 66, 428);
         // things standing in the yard next to the basketball court (map_bg2.png): two benches and two bushes
+        private static final int WY_X = 940, WY_W = 106;       // waste yard: left edge and width (world px)
         private final Rectangle[] yardProps = {
                 new Rectangle(922, 242, 52, 20), new Rectangle(986, 242, 52, 20),
-                new Rectangle(886, 238, 36, 30), new Rectangle(1038, 238, 36, 30)
+                new Rectangle(886, 238, 36, 30), new Rectangle(1038, 238, 36, 30),
+                // the waste yard (bottom right): brick walls solid over their whole drawn footprint; the gap is on the west side (y 406-446)
+                new Rectangle(WY_X, 376, WY_W, 26), new Rectangle(WY_X + WY_W - 8, 376, 8, 100),
+                new Rectangle(WY_X, 376, 8, 30), new Rectangle(WY_X, 446, 8, 30), new Rectangle(WY_X, 462, WY_W, 14)
         };
         // ---------- WARD INTERIOR (interior_map.png) ----------
         // The art has 7 small ward rooms down each side wall (each with a doorway on its inner edge), a 6-room medical
@@ -3007,6 +3017,94 @@ public class Program {
             }
         }
 
+        // ---------- waste yard (brick enclosure round the rubbish pile) ----------
+        private void brickFace(Graphics2D g, int x, int y, int w, int h) {
+            g.setColor(new Color(20, 22, 30));
+            g.fillRect(x - 1, y - 1, w + 2, h + 2);
+            g.setColor(new Color(92, 96, 112));
+            g.fillRect(x, y, w, h);
+            g.setColor(new Color(66, 70, 86));
+            for (int row = 0; row * 6 < h; row++) {
+                g.drawLine(x, y + row * 6 + 5, x + w - 1, y + row * 6 + 5);
+                for (int bx = x + (row % 2) * 6; bx < x + w; bx += 12) g.drawLine(bx, y + row * 6, bx, y + row * 6 + 5);
+            }
+            g.setColor(new Color(124, 130, 150));
+            g.fillRect(x, y, w, 3);                                          // coping stones catch the light
+        }
+
+        /** Back wall, side walls, slab, hazard sign and dumpster: drawn behind the pile and the people. */
+        private void renderWasteYardBack(Graphics2D g) {
+            int x0 = WY_X, w = WY_W, x1 = x0 + w;
+            g.setColor(new Color(54, 58, 66, 235));
+            g.fillRect(x0 + 8, 402, w - 16, 74);                              // concrete slab
+            g.setColor(new Color(36, 40, 34, 90));
+            g.fillOval(x0 + 30, 440, 40, 18);                                 // old stain
+            brickFace(g, x0, 376, w, 24);                                     // back wall
+            brickFace(g, x0, 376, 8, 30);                                     // left wall, upper part (the gap is below it)
+            brickFace(g, x1 - 8, 376, 8, 100);                                // right wall
+            // biohazard plate
+            int bx = x0 + 43;
+            g.setColor(new Color(20, 18, 14));
+            g.fillRoundRect(bx, 381, 20, 15, 4, 4);
+            g.setColor(new Color(238, 196, 52));
+            g.fillRoundRect(bx + 1, 382, 18, 13, 3, 3);
+            g.setColor(new Color(30, 26, 14));
+            g.fillOval(bx + 7, 386, 5, 5);
+            for (int k = 0; k < 3; k++) {
+                double ang = Math.toRadians(90 + k * 120);
+                g.fillOval((int) (bx + 9 + Math.cos(ang) * 4) - 1, (int) (387 - Math.sin(ang) * 4) - 1, 4, 4);
+            }
+            // green dumpster in the back-right corner
+            int dx = x1 - 38;
+            g.setColor(new Color(16, 22, 18));
+            g.fillRect(dx, 404, 30, 22);
+            g.setColor(new Color(52, 96, 70));
+            g.fillRect(dx + 1, 410, 28, 15);
+            g.setColor(new Color(34, 64, 48));
+            g.fillRect(dx + 1, 419, 28, 6);
+            g.setColor(new Color(76, 130, 96));
+            g.fillRect(dx, 404, 30, 7);                                        // lid
+            g.setColor(new Color(24, 44, 32));
+            g.fillRect(dx, 410, 30, 1);
+            g.fillRect(dx + 5, 425, 4, 3);
+            g.fillRect(dx + 21, 425, 4, 3);                                    // wheels
+        }
+
+        /** Front wall, the lower left wall, pillars and open gate leaves at the west gap, and flies over the pile. */
+        private void renderWasteYardFront(Graphics2D g) {
+            int x0 = WY_X, w = WY_W;
+            brickFace(g, x0, 462, w, 14);                                     // front wall (against the compound wall)
+            brickFace(g, x0, 446, 8, 30);                                     // left wall, lower part
+            for (int py : new int[]{394, 446}) {                              // pillars either side of the gap
+                g.setColor(new Color(20, 22, 30));
+                g.fillRect(x0 - 3, py - 1, 14, 14);
+                g.setColor(new Color(104, 108, 126));
+                g.fillRect(x0 - 2, py, 12, 12);
+                g.setColor(new Color(134, 140, 160));
+                g.fillRect(x0 - 2, py, 12, 3);
+            }
+            for (int leaf = 0; leaf < 2; leaf++) {                            // gate leaves swung open outside (rusty green, hazard stripes)
+                int ly = leaf == 0 ? 407 : 436;
+                g.setColor(new Color(18, 22, 20));
+                g.fillRect(x0 - 26, ly - 1, 22, 7);
+                g.setColor(new Color(70, 104, 84));
+                g.fillRect(x0 - 25, ly, 22, 5);
+                g.setColor(new Color(224, 186, 56));
+                for (int k = 0; k < 4; k++) g.fillRect(x0 - 23 + k * 5, ly, 2, 5);
+            }
+            if (stackedTrashCount > 0) {
+                long now = System.currentTimeMillis();
+                int flies = Math.min(6, 1 + stackedTrashCount / 2);
+                g.setColor(new Color(16, 16, 18, 230));
+                for (int i = 0; i < flies; i++) {
+                    double a = now / (260.0 + i * 37) + i * 1.7;
+                    int fx = (int) (WY_X + 62 + Math.cos(a) * (12 + i * 3) + Math.sin(a * 2.3) * 4);
+                    int fy = (int) (418 + Math.sin(a * 1.3) * (7 + i));
+                    g.fillRect(fx, fy, 2, 2);
+                }
+            }
+        }
+
         private void renderToolStands(Graphics2D g) {
             for (int i = 0; i < TOOL_STANDS.length; i++) {
                 int x = (int) TOOL_STANDS[i][0], y = (int) TOOL_STANDS[i][1];
@@ -3114,8 +3212,9 @@ public class Program {
                 nextPedestrianSpawn = nowMillis + 3500 + pedestrianRandom.nextInt(6500);
                 if (pedestrians.size() < PEDESTRIAN_MAX) spawnPedestrian();
             }
+            float hurry = 1f + 1.6f * Math.min(1f, rainIntensity / 0.7f);     // in the rain everyone hurries
             for (Pedestrian ped : pedestrians) {
-                ped.x += (ped.movingRight ? 1 : -1) * PEDESTRIAN_SPEED * deltaSeconds;
+                ped.x += (ped.movingRight ? 1 : -1) * PEDESTRIAN_SPEED * ped.pace * hurry * deltaSeconds;
                 // Remove only once fully past the far edge (the render clip hides them until then)
                 if (ped.movingRight ? ped.x > WORLD_WIDTH + PEDESTRIAN_EDGE_MARGIN : ped.x < -PEDESTRIAN_EDGE_MARGIN) pedestrians.remove(ped);
             }
@@ -3136,6 +3235,9 @@ public class Program {
             ped.movingRight = movingRight;
             ped.variant = variant;
             ped.animOffsetMillis = pedestrianRandom.nextInt(720);
+            ped.pace = 0.9f + pedestrianRandom.nextFloat() * 0.3f;
+            int roll = pedestrianRandom.nextInt(100);
+            ped.umbrella = roll < 60 ? pedestrianRandom.nextInt(UMBRELLA_COLORS.length) : roll < 75 ? -1 : -2;   // -2 = bare-headed, runs
             pedestrians.add(ped);
         }
 
@@ -3150,18 +3252,69 @@ public class Program {
                         if (ped.groundY != laneY) continue;
                         BufferedImage[] frames = ped.movingRight ? pedestrianFramesRight[ped.variant] : pedestrianFramesLeft[ped.variant];
                         if (frames == null || frames.length == 0) continue;
-                        BufferedImage frame = frames[(int) (((nowMillis + ped.animOffsetMillis) / PEDESTRIAN_FRAME_MILLIS) % frames.length)];
+                        float hurry = 1f + 1.6f * Math.min(1f, rainIntensity / 0.7f);
+                        long frameMs = Math.max(45L, (long) (PEDESTRIAN_FRAME_MILLIS / (hurry * ped.pace)));
+                        BufferedImage frame = frames[(int) (((nowMillis + ped.animOffsetMillis) / frameMs) % frames.length)];
                         int width = Math.max(1, (int) Math.round(PEDESTRIAN_HEIGHT * frame.getWidth() / (double) frame.getHeight()));
                         int drawX = Math.round(ped.x) - width / 2;
                         int drawY = ped.groundY - PEDESTRIAN_HEIGHT;
                         clipped.setColor(new Color(5, 10, 16, 70));
                         clipped.fill(new Ellipse2D.Double(drawX + width * 0.2, ped.groundY - 3, width * 0.6, 6));
-                        clipped.drawImage(frame, drawX, drawY, width, PEDESTRIAN_HEIGHT, null);
+                        int bounce = rainIntensity > 0.25f ? (int) Math.round(Math.abs(Math.sin((nowMillis + ped.animOffsetMillis) / (double) frameMs * 1.1)) * 2) : 0;
+                        clipped.drawImage(frame, drawX, drawY - bounce, width, PEDESTRIAN_HEIGHT, null);
+                        if (rainIntensity > 0.25f) drawRainCover(clipped, ped, Math.round(ped.x), drawY - bounce);
                     }
                 }
             } finally {
                 clipped.dispose();
             }
+        }
+
+        /** Rain: most walkers open an umbrella (tilted into the wind as they hurry), some hold a newspaper over their head. */
+        private void drawRainCover(Graphics2D g, Pedestrian ped, int cx, int top) {
+            int dir = ped.movingRight ? 1 : -1;
+            Graphics2D u = (Graphics2D) g.create();
+            int hx = cx + dir * 10, hy = top + 38;                  // the gripping hand (side view: just in front of the torso)
+            u.rotate(0.10 * dir, hx, hy);                           // the whole umbrella leans about the hand
+            if (ped.umbrella >= 0) {
+                Color[] c = UMBRELLA_COLORS[ped.umbrella];
+                int baseY = top + 1;                                // canopy rim sits just above the head
+                int ux = hx;                                        // the pole runs straight up from the hand through the canopy centre
+                u.setStroke(new BasicStroke(3f));
+                u.setColor(new Color(16, 14, 18));
+                u.drawLine(ux, baseY - 15, ux, hy + 5);             // pole outline
+                u.setStroke(new BasicStroke(1.5f));
+                u.setColor(new Color(92, 88, 98));
+                u.drawLine(ux, baseY - 14, ux, hy + 4);             // pole
+                u.setStroke(new BasicStroke(1f));
+                java.awt.geom.Arc2D canopy = new java.awt.geom.Arc2D.Double(ux - 22, baseY - 16, 44, 32, 0, 180, java.awt.geom.Arc2D.CHORD);
+                u.setColor(new Color(16, 14, 18));
+                u.fill(new java.awt.geom.Arc2D.Double(ux - 23, baseY - 17, 46, 34, 0, 180, java.awt.geom.Arc2D.CHORD));
+                u.setColor(c[0]);
+                u.fill(canopy);
+                u.setColor(c[1]);
+                for (int i = -2; i <= 2; i++) u.drawLine(ux + i * 8, baseY, ux + i * 4, baseY - 15 + Math.abs(i) * 3);   // ribs
+                for (int i = -2; i < 2; i++) u.fillOval(ux - 22 + (i + 2) * 11, baseY - 2, 11, 5);                      // scalloped edge
+                u.setColor(new Color(255, 255, 255, 60));
+                u.fillArc(ux - 16, baseY - 13, 18, 14, 40, 90);
+                // J-shaped handle below the hand, then the fist wrapped round the pole
+                u.setStroke(new BasicStroke(2f));
+                u.setColor(new Color(16, 14, 18));
+                u.drawArc(ux - (dir > 0 ? 0 : 5), hy + 2, 5, 6, 180, 180);
+                u.setStroke(new BasicStroke(1f));
+                u.setColor(new Color(20, 16, 16));
+                u.fillRect(ux - 3, hy - 3, 6, 6);
+                u.setColor(new Color(236, 196, 160));
+                u.fillRect(ux - 2, hy - 2, 4, 4);
+            } else if (ped.umbrella == -1) {
+                u.setColor(new Color(20, 20, 24));
+                u.fillRect(cx - 12, top + 1, 26, 10);
+                u.setColor(new Color(222, 218, 200));
+                u.fillRect(cx - 11, top + 2, 24, 8);
+                u.setColor(new Color(110, 108, 100));
+                for (int i = 0; i < 3; i++) u.drawLine(cx - 9, top + 4 + i * 2, cx + 9, top + 4 + i * 2);
+            }
+            u.dispose();
         }
 
         /** Recolours the strongly red parts (cap cross etc.) of the nurse frames to blue so the receptionist looks different. */
@@ -4072,6 +4225,7 @@ public class Program {
             updateWeather();
             updateTutorial();
             updateContagion();
+            dispatchEmergencies();
 
             List<PatientData> deadPatients = new ArrayList<>();
             for (PatientData p : patients) {
@@ -4465,7 +4619,7 @@ public class Program {
         // ---------- GUARDS ----------
         // Trash run: walk to the door of building 3, go in and bag the trash, carry it out to the pile
         private static final float TRASH_DOOR_X = 598f, TRASH_DOOR_Y = 348f;
-        private static final float TRASH_PILE_X = 450f, TRASH_PILE_Y = 440f;   // clear of the mop & broom stands (x 322-368)
+        private static final float TRASH_PILE_X = 964f, TRASH_PILE_Y = 428f;   // inside the walled waste yard at the bottom right
         private static final long STORAGE_COLLECT_MILLIS = 4500L;
 
         private void updateGuard(GuardData g) {
@@ -5234,11 +5388,13 @@ public class Program {
                 addNotice(currentEvent, new Color(163, 188, 196));
                 return;
             }
+            nextEmergencyMillis = 0L;
+            dispatchEmergencies();                              // pressing 4 also rescues critical residents first
             boolean ovIn = insideBuilding != null && !isStorageRoom();
             DoctorData best = null;
             double bestDist = Double.MAX_VALUE;
             for (DoctorData d : doctors) {
-                if (d.treatStartMillis != 0L) continue;
+                if (d.treatStartMillis != 0L || d.entering || d.sendInside) continue;
                 double dist = Math.hypot(d.posX - overseerX, d.currentY - overseerY) + (d.isInside != ovIn ? 300 : 0)
                         + (ovIn && (d.floor != currentFloor || d.ward != currentWard()) ? 150 : 0) + (d.state == 1 ? 120 : 0);
                 if (dist < bestDist) {
@@ -5284,7 +5440,56 @@ public class Program {
             return true;
         }
 
+        private void beginTreatment(DoctorData d, PatientData tp, long nowMs) {
+            d.treatStartMillis = nowMs;
+            d.waitStartMillis = 0L;
+            d.treatIntensive = isCritical(tp);
+            d.treatLength = d.treatIntensive ? INTENSIVE_TREAT_MILLIS : TREAT_MILLIS;
+            currentEvent = d.treatIntensive
+                    ? nameOf(d) + " is giving " + nameOf(tp) + " intensive care..."
+                    : nameOf(d) + " is tending to " + nameOf(tp) + "...";
+        }
+
+        private long nextEmergencyMillis = 0L, lastEmergencyNoticeMillis = 0L;
+
+        /** Twice a second: any critical resident nobody is on the way to gets the nearest doctor who is not already in the middle of a rescue. */
+        private void dispatchEmergencies() {
+            long now = System.currentTimeMillis();
+            if (now < nextEmergencyMillis) return;
+            nextEmergencyMillis = now + 500L;
+            for (PatientData p : patients) {
+                if (!isCritical(p)) continue;
+                boolean covered = false;
+                for (DoctorData d : doctors) if (d.state == 1 && d.targetPatient == p) covered = true;
+                if (covered) continue;
+                DoctorData best = null;
+                double bestCost = Double.MAX_VALUE;
+                for (DoctorData d : doctors) {
+                    if (d.entering || d.sendInside || d.treatStartMillis != 0L) continue;
+                    if (d.state == 1 && d.targetPatient != null && isCritical(d.targetPatient)) continue;
+                    double cost = Math.hypot(d.posX - p.posX, d.currentY - p.currentY) + (d.isInside != p.isInside ? 250 : 0)
+                            + (d.isInside && p.isInside && (d.floor != p.floor || d.ward != p.ward) ? 150 : 0)
+                            + (d.state == 0 ? 0 : 40);
+                    if (cost < bestCost) { bestCost = cost; best = d; }
+                }
+                if (best == null) continue;
+                best.state = 1;
+                best.targetPatient = p;
+                best.treatStartMillis = 0L;
+                best.waitStartMillis = 0L;
+                best.trailing = false;
+                resetNav(best.nav);
+                if (now - lastEmergencyNoticeMillis > 3000L) {
+                    lastEmergencyNoticeMillis = now;
+                    String msg = "Dr. " + nameOf(best) + " is rushing to " + nameOf(p) + " (critical)!";
+                    currentEvent = msg;
+                    addNotice(msg, new Color(240, 130, 110));
+                }
+            }
+        }
+
         private void updateCalledDoctor(DoctorData d, long nowMs) {
+            if (takeCriticalCase(d)) return;                  // a dying resident comes before walking over to the overseer
             boolean storage = isStorageRoom();
             boolean ovIn = insideBuilding != null && !storage;
             float refX = storage ? TRASH_DOOR_X : overseerX;
@@ -5401,27 +5606,31 @@ public class Program {
                 if (d.treatStartMillis == 0L) {
                     // Go to the patient's ward room and wait beside the bed for them to get there
                     assignRoom(tp);
-                    float[] spot = roomDoctorSpot(tp.roomIndex);
-                    boolean arrived = travelTo(d, true, tp.roomFloor, tp.ward, spot[0], spot[1], 1.5f);
                     boolean patientInRoom = tp.isInside && tp.floor == tp.roomFloor
                             && Math.hypot(tp.posX - tp.roomX, tp.currentY - tp.roomY) <= 24f;
-                    if (arrived) {
-                        if (d.waitStartMillis == 0L) d.waitStartMillis = nowMs;
-                        if (patientInRoom) {
-                            d.treatStartMillis = nowMs;
-                            d.waitStartMillis = 0L;
-                            d.treatIntensive = isCritical(tp);
-                            d.treatLength = d.treatIntensive ? INTENSIVE_TREAT_MILLIS : TREAT_MILLIS;
-                            currentEvent = d.treatIntensive
-                                    ? nameOf(d) + " is giving " + nameOf(tp) + " intensive care..."
-                                    : nameOf(d) + " is tending to " + nameOf(tp) + "...";
-                        } else if (nowMs - d.waitStartMillis > 20000L) {
-                            d.state = 0;                   // patient never made it: free the doctor for someone else
-                            d.targetPatient = null;
+                    if (isCritical(tp) && !patientInRoom) {
+                        // emergency: run straight to wherever the patient is and treat them on the spot (no waiting for the bed)
+                        boolean sameSpace = d.isInside == tp.isInside && (!tp.isInside || (d.floor == tp.floor && d.ward == tp.ward));
+                        travelTo(d, tp.isInside, tp.floor, tp.ward, tp.posX + 20f, tp.currentY, 2.2f);
+                        double gap = sameSpace ? Math.hypot(d.posX - tp.posX, d.currentY - tp.currentY) : Double.MAX_VALUE;
+                        if (gap < 44.0) beginTreatment(d, tp, nowMs);
+                        else d.waitStartMillis = 0L;
+                    } else {
+                        // Go to the patient's ward room and wait beside the bed for them to get there
+                        float[] spot = roomDoctorSpot(tp.roomIndex);
+                        boolean arrived = travelTo(d, true, tp.roomFloor, tp.ward, spot[0], spot[1], isCritical(tp) ? 2.2f : 1.5f);
+                        if (arrived) {
+                            if (d.waitStartMillis == 0L) d.waitStartMillis = nowMs;
+                            if (patientInRoom) {
+                                beginTreatment(d, tp, nowMs);
+                            } else if (nowMs - d.waitStartMillis > 20000L) {
+                                d.state = 0;                   // patient never made it: free the doctor for someone else
+                                d.targetPatient = null;
+                                d.waitStartMillis = 0L;
+                            }
+                        } else {
                             d.waitStartMillis = 0L;
                         }
-                    } else {
-                        d.waitStartMillis = 0L;
                     }
                 } else if (nowMs - d.treatStartMillis >= d.treatLength) {
                     // Treatment finished
@@ -6714,7 +6923,9 @@ public class Program {
                 }
                 if (supplyTruckActive) drawArrivalTruck(g, supplyTruckSprite, supplyTruckPosX, ARRIVAL_TRUCK_Y);
                 if (garbageTruckActive) drawArrivalTruck(g, garbageTruckSprite, garbageTruckPosX, ARRIVAL_TRUCK_Y);
-                if (stackedTrashCount > 0) drawStackedTrash(g, (int) TRASH_PILE_X + 20, 435, stackedTrashCount);
+                renderWasteYardBack(g);
+                if (stackedTrashCount > 0) drawStackedTrash(g, (int) TRASH_PILE_X + 18, 435, stackedTrashCount);
+                renderWasteYardFront(g);
                 renderGroundMess(g);
                 renderToolStands(g);
 
