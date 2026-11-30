@@ -46,7 +46,7 @@ public class Program {
     private static final int ARRIVAL_TRUCK_Y = ROAD_LANE_UPPER_Y + (ROAD_CAR_HEIGHT - ARRIVAL_TRUCK_HEIGHT) / 2;
     private static final float HIRE_DROP_OFF_X = 700f;   // the recruitment van drops the new hire when it passes the gate
     // Pedestrians stroll along the pavement between the wall and the road (much slower than the cars)
-    private static final int PEDESTRIAN_HEIGHT = 44;
+    private static final int PEDESTRIAN_HEIGHT = 60;
     private static final float PEDESTRIAN_SPEED = 26.0f;       // px per second (cars do 132)
     private static final int PEDESTRIAN_LANE_RIGHT_Y = 591;    // feet of someone walking right
     private static final int PEDESTRIAN_LANE_LEFT_Y = 603;     // feet of someone walking left (nearer the road)
@@ -2951,26 +2951,59 @@ public class Program {
             }
         }
 
-        /** Handle goes up from the origin; the head (mop strands / broom bristles) sits at the origin. */
+        /** Handle goes up from the origin; the head (mop strands / broom bristles) sits at the origin. Drawn pixel-style: dark outline, muted colours. */
         private void drawToolShape(Graphics2D t, int tool) {
-            t.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            t.setColor(new Color(150, 108, 66));
-            t.drawLine(0, -4, 0, -42);
+            Color outline = new Color(24, 20, 18);
+            // wooden handle: outline, body, highlight, worn tip
+            t.setStroke(new BasicStroke(4f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+            t.setColor(outline);
+            t.drawLine(0, -3, 0, -43);
+            t.setStroke(new BasicStroke(2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+            t.setColor(new Color(122, 92, 62));
+            t.drawLine(0, -3, 0, -42);
             t.setStroke(new BasicStroke(1f));
+            t.setColor(new Color(168, 136, 96));
+            t.drawLine(-1, -6, -1, -40);
+            t.setColor(new Color(86, 62, 42));
+            t.drawLine(1, -6, 1, -40);
             if (tool == TOOL_MOP) {
-                t.setColor(new Color(214, 218, 220));
-                t.fillRoundRect(-8, -8, 16, 9, 6, 6);
-                t.setColor(new Color(160, 168, 174));
-                for (int i = -6; i <= 6; i += 3) t.drawLine(i, 0, i - 1, 5);
+                // metal clamp
+                t.setColor(outline);
+                t.fillRect(-6, -10, 12, 6);
+                t.setColor(new Color(132, 140, 146));
+                t.fillRect(-5, -9, 10, 4);
+                t.setColor(new Color(176, 184, 188));
+                t.fillRect(-5, -9, 10, 1);
+                // string strands, uneven and slightly tangled
+                int[] lens = {8, 10, 9, 12, 10, 13, 11, 12, 9, 11, 8, 10, 7};
+                for (int i = 0; i < lens.length; i++) {
+                    int sx = -6 + i;
+                    int bend = (i % 3 == 0) ? 1 : (i % 3 == 1 ? 0 : -1);
+                    t.setColor(i % 2 == 0 ? new Color(172, 174, 166) : new Color(208, 208, 198));
+                    t.drawLine(sx, -4, sx + bend, -4 + lens[i]);
+                }
+                t.setColor(outline);
+                t.drawLine(-7, -4, -7, 7);
+                t.drawLine(7, -4, 7, 7);
+                t.setColor(new Color(120, 126, 124, 150));
+                t.fillRect(-6, 5, 12, 2);                              // damp, darker ends
             } else {
-                t.setColor(new Color(214, 176, 78));
-                t.fillPolygon(new int[]{-8, 8, 5, -5}, new int[]{5, 5, -8, -8}, 4);
-                t.setColor(new Color(160, 120, 50));
-                t.drawLine(-6, 4, -4, -6);
-                t.drawLine(0, 5, 0, -7);
-                t.drawLine(6, 4, 4, -6);
-                t.setColor(new Color(120, 90, 60));
-                t.fillRect(-5, -10, 10, 3);
+                // wire binding and ferrule
+                t.setColor(outline);
+                t.fillRect(-4, -12, 8, 6);
+                t.setColor(new Color(112, 116, 120));
+                t.fillRect(-3, -11, 6, 4);
+                // straw bundle, wider at the bottom with a ragged cut
+                t.setColor(outline);
+                t.fillPolygon(new int[]{-4, 4, 10, 8, 5, 3, 0, -3, -6, -9, -10}, new int[]{-6, -6, 10, 14, 11, 15, 12, 15, 11, 14, 10}, 11);
+                t.setColor(new Color(196, 160, 82));
+                t.fillPolygon(new int[]{-3, 3, 8, 7, 4, 2, 0, -2, -5, -8, -9}, new int[]{-6, -6, 9, 12, 10, 13, 11, 13, 10, 12, 9}, 11);
+                t.setColor(new Color(148, 112, 54));
+                for (int i = -6; i <= 6; i += 3) t.drawLine(i / 2, -4, i, 11);
+                t.setColor(new Color(226, 196, 120));
+                t.drawLine(-2, -5, -6, 9);
+                t.setColor(new Color(112, 116, 120));
+                t.fillRect(-5, 1, 10, 1);                              // second wire
             }
         }
 
@@ -2980,12 +3013,22 @@ public class Program {
                 g.setColor(new Color(5, 10, 16, 80));
                 g.fillOval(x - 14, y - 3, 28, 8);
                 if (i == 0) {
-                    g.setColor(new Color(86, 120, 150));
-                    g.fillRoundRect(x - 10, y - 16, 20, 17, 6, 6);
-                    g.setColor(new Color(130, 165, 195));
-                    g.fillOval(x - 10, y - 19, 20, 7);
-                    g.setColor(new Color(70, 110, 160));
-                    g.fillOval(x - 8, y - 18, 16, 5);
+                    Color ol = new Color(22, 26, 30);
+                    g.setColor(ol);
+                    g.fillPolygon(new int[]{x - 11, x + 11, x + 8, x - 8}, new int[]{y - 17, y - 17, y + 1, y + 1}, 4);
+                    g.setColor(new Color(118, 128, 134));
+                    g.fillPolygon(new int[]{x - 10, x + 10, x + 7, x - 7}, new int[]{y - 16, y - 16, y, y}, 4);
+                    g.setColor(new Color(160, 170, 174));
+                    g.fillRect(x - 8, y - 15, 3, 14);               // light edge
+                    g.setColor(new Color(84, 92, 98));
+                    g.fillRect(x - 8, y - 9, 16, 1);                // rolled band
+                    g.fillRect(x + 4, y - 15, 3, 14);               // shade
+                    g.setColor(ol);
+                    g.fillOval(x - 11, y - 20, 22, 8);
+                    g.setColor(new Color(176, 184, 188));
+                    g.fillOval(x - 10, y - 19, 20, 6);
+                    g.setColor(new Color(52, 72, 88));
+                    g.fillOval(x - 8, y - 18, 16, 4);               // dark water
                 } else {
                     g.setColor(new Color(120, 90, 60));
                     g.fillRect(x - 12, y - 4, 24, 4);
