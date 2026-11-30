@@ -19,7 +19,7 @@ public final class Music {
     public static final float NORMAL_DB = -8f, DUCKED_DB = -22f;   // music sits under the sound effects
     private static Clip clip;
     private static String current = null;
-    private static boolean muted = false, ducked = false, broken = false;
+    private static boolean muted = Settings.muted, ducked = false, broken = false;
 
     private Music() { }
 
@@ -67,7 +67,7 @@ public final class Music {
             clip = AudioSystem.getClip();
             clip.open(decoded);
             applyGain();
-            if (!muted) clip.loop(Clip.LOOP_CONTINUOUSLY);
+            if (!muted && Settings.music > 0.01f) clip.loop(Clip.LOOP_CONTINUOUSLY);
         } catch (Throwable t) {
             System.out.println("[Music] cannot play " + track + ": " + t);
             clip = null;                                           // bad file / no audio device: keep the game running
@@ -75,9 +75,9 @@ public final class Music {
     }
 
     public static synchronized void setMuted(boolean m) {
+        if (muted == m) return;
         muted = m;
-        if (clip == null) return;
-        if (m) clip.stop(); else clip.loop(Clip.LOOP_CONTINUOUSLY);
+        refreshVolume();
     }
 
     /** Make the music quiet (pause menu, event card) without changing the track. */
@@ -91,9 +91,19 @@ public final class Music {
         try {
             if (clip != null && clip.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
                 FloatControl c = (FloatControl) clip.getControl(FloatControl.Type.MASTER_GAIN);
-                c.setValue(Math.max(c.getMinimum(), Math.min(c.getMaximum(), ducked ? DUCKED_DB : NORMAL_DB)));
+                float db = (ducked ? DUCKED_DB : NORMAL_DB) + 6f + Settings.db(Settings.music);   // the music slider (1.0 = +6 dB over the base level)
+                c.setValue(Math.max(c.getMinimum(), Math.min(c.getMaximum(), db)));
             }
         } catch (Throwable ignored) { }
+    }
+
+    /** Call after the music volume (or mute) changed so the running track follows it. */
+    public static synchronized void refreshVolume() {
+        applyGain();
+        if (clip == null) return;
+        boolean silent = muted || Settings.music <= 0.01f;
+        if (silent && clip.isRunning()) clip.stop();
+        else if (!silent && !clip.isRunning()) clip.loop(Clip.LOOP_CONTINUOUSLY);
     }
 
     private static void stopClip() {

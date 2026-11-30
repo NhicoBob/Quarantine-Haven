@@ -328,8 +328,297 @@ public class Program {
             nameOf(p);
             likesOf(p);
             p.restless = p.rand.nextDouble() < 0.30;
+            if (traitOf(p) == TRAIT_TROUBLE) p.restless = true;
+            assignFriend(p);
             if (p.waitingFor == null || p.waitingFor.isEmpty()) p.waitingFor = WAITING_FOR[npcRandom.nextInt(WAITING_FOR.length)];
             p.nextEscapeMillis = System.currentTimeMillis() + 45_000L + p.rand.nextInt(60_000);
+        }
+
+        // ======================= PERSONALITY, CONTAGION, MASKS, ISOLATION =======================
+        private static final int TRAIT_ANXIOUS = 0, TRAIT_STUBBORN = 1, TRAIT_KIND = 2, TRAIT_TROUBLE = 3;
+        private static final String[] TRAIT_NAMES = {"anxious", "stubborn", "kind", "troublemaker"};
+        private static final String[] JOBS = {"a bus driver", "a schoolteacher", "a night-shift cook", "a university student",
+                "a delivery rider", "a seamstress", "a barber", "a fisherman", "a nurse's aide", "a street musician",
+                "a shop clerk", "a carpenter"};
+        private static final int MASK_CAP = 30;
+        private static final float ISO_DOOR_X = 335f, ISO_DOOR_Y = 430f;
+        private int masks = 4;
+        private final List<PatientData> isolationWard = new CopyOnWriteArrayList<>();   // sick residents kept apart (not in `patients`)
+        private long nextContagionMillis = 0L, lastInfectNoticeMillis = 0L;
+        private int infectionsToday = 0, infectionsTotal = 0;
+        private final List<int[]> history = new ArrayList<>();   // per finished day: day, saved, lost, infections, score, food, water, medicine, masks
+        private final List<int[]> samples = new ArrayList<>();   // every 10 s: elapsed seconds, food, water, medicine, score, masks
+        private int historyLastDay = 0;
+        private boolean endReportOpen = false;
+
+        private int isolationBeds() { return day >= 8 ? 3 : 2; }
+
+        private int traitOf(PatientData p) { return (int) (((p.id * 2654435761L) >>> 11) & 3L); }
+
+        private float traitDecay(PatientData p) { return traitOf(p) == TRAIT_ANXIOUS ? 1.15f : 1f; }
+
+        private void assignFriend(PatientData p) {
+            if (p.friendId != -1) return;
+            p.friendId = 0;
+            if (p.rand.nextInt(100) >= 65) return;
+            for (PatientData q : patients) {
+                if (q == p || q.friendId > 0 || q.leaving) continue;
+                p.friendId = q.id;
+                q.friendId = p.id;
+                return;
+            }
+        }
+
+        private PatientData friendOf(PatientData p) {
+            if (p.friendId <= 0) return null;
+            for (PatientData q : patients) if (q.id == p.friendId) return q;
+            for (PatientData q : isolationWard) if (q.id == p.friendId) return q;
+            return null;
+        }
+
+        private String friendNameOf(PatientData p) {
+            PatientData f = friendOf(p);
+            return f == null ? null : nameOf(f);
+        }
+
+        private boolean contagious(PatientData p) {
+            return p.need.equals("SICK") && !p.leaving && !p.arriving && !p.exiting;
+        }
+
+        private boolean closeEnoughToSpread(PatientData a, PatientData b) {
+            if (a.isInside != b.isInside) return false;
+            if (a.isInside && (a.floor != b.floor || a.ward != b.ward)) return false;
+            return Math.hypot(a.posX - b.posX, a.currentY - b.currentY) < (a.isInside ? 90 : 70);
+        }
+
+        /** Once a second: the sick spread illness to healthy neighbours, masks go on, kind residents comfort, the isolation ward treats. */
+        private void updateContagion() {
+            long now = System.currentTimeMillis();
+            if (now < nextContagionMillis) return;
+            nextContagionMillis = now + 1000L;
+            if (tutorialActive) return;
+            updateIsolationCare(now);
+            // masks go on the newly sick (a stubborn resident may refuse); a troublemaker pulls it off again
+            for (PatientData p : patients) {
+                if (!p.need.equals("SICK")) {
+                    p.masked = false;
+                    p.maskChecked = false;
+                    continue;
+                }
+                if (!p.maskChecked) {
+                    p.maskChecked = true;
+                    if (masks > 0) {
+                        if (traitOf(p) == TRAIT_STUBBORN && p.rand.nextInt(100) < 50) {
+                            addPop(p, "NO MASK!", new Color(240, 170, 110));
+                        } else {
+                            masks--;
+                            p.masked = true;
+                            addPop(p, "MASK ON", new Color(210, 236, 244));
+                        }
+                    }
+                } else if (p.masked && traitOf(p) == TRAIT_TROUBLE && p.rand.nextInt(100) < 5) {
+                    p.masked = false;
+                    addPop(p, "MASK OFF", new Color(240, 170, 110));
+                }
+            }
+            if (day <= 1) return;                                   // day 1 is a calm start
+            float base = Math.min(0.04f, 0.012f + 0.0012f * day);
+            for (PatientData s : patients) {
+                if (!contagious(s)) continue;
+                float out = s.masked ? 0.2f : 1f;
+                for (PatientData t : patients) {
+                    if (t == s || t.leaving || t.arriving || t.exiting || !t.need.equals("HEALTHY")) continue;
+                    if (!closeEnoughToSpread(s, t)) continue;
+                    float chance = base * out * (t.masked ? 0.5f : 1f) * (traitOf(t) == TRAIT_ANXIOUS ? 1.5f : 1f);
+                    if (t.rand.nextFloat() < chance) infect(t, s, now);
+                }
+            }
+            // kind residents sit with the weak and lift their spirits
+            for (PatientData k : patients) {
+                if (traitOf(k) != TRAIT_KIND || !k.need.equals("HEALTHY") || k.leaving || k.arriving || k.exiting) continue;
+                for (PatientData t : patients) {
+                    if (t == k || t.hp >= 70f || t.hp <= 0f || t.leaving || t.arriving || !closeEnoughToSpread(k, t)) continue;
+                    t.hp = Math.min(100f, t.hp + 1.5f);
+                }
+            }
+        }
+
+        private void infect(PatientData t, PatientData from, long now) {
+            t.need = "SICK";
+            t.needTimer = now;
+            t.maskChecked = false;
+            infectionsToday++;
+            infectionsTotal++;
+            addPop(t, "CAUGHT IT", new Color(150, 225, 120));
+            if (now - lastInfectNoticeMillis > 4000L) {
+                lastInfectNoticeMillis = now;
+                String m = nameOf(t) + " caught it from " + nameOf(from) + "!  Isolate (I) or mask the sick.";
+                currentEvent = m;
+                addNotice(m, new Color(160, 220, 110));
+            }
+        }
+
+        /** The sick resident nearest to the overseer that could be moved to the isolation ward. */
+        private PatientData nearestIsolable() {
+            PatientData best = null;
+            double bd = 95;
+            for (PatientData p : patients) {
+                if (!contagious(p) || p.escaping || p.escorted) continue;
+                if (p.isInside != (insideBuilding != null)) continue;
+                if (p.isInside && (p.floor != currentFloor || p.ward != currentWard())) continue;
+                double d = Math.hypot(p.posX - overseerX, p.currentY - overseerY);
+                if (d < bd) { bd = d; best = p; }
+            }
+            return best;
+        }
+
+        private void isolateNearestSick() {
+            if (hirePanelOpen || storagePanelOpen || endScreenOpen) return;
+            PatientData p = nearestIsolable();
+            if (p == null) {
+                addNotice("Nobody sick within reach. Stand next to a sick resident and press I.", new Color(190, 205, 212));
+                return;
+            }
+            isolatePatient(p);
+        }
+
+        private boolean isolatePatient(PatientData p) {
+            if (!patients.contains(p)) return false;
+            if (isolationWard.size() >= isolationBeds()) {
+                addNotice("The isolation ward is full (" + isolationBeds() + " beds).", new Color(240, 140, 95));
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            if (p.playState != 0) {
+                PatientData partner = p.playPartner;
+                resetPlay(p, now);
+                if (partner != null) resetPlay(partner, now);
+            }
+            p.canteenState = 0;
+            p.resting = false;
+            p.lyingDown = false;
+            p.escaping = false;
+            p.orderedToRoom = false;
+            p.masked = false;
+            p.maskChecked = true;
+            p.isoSince = now;
+            if (talkTarget == p) closeTalk();
+            addPop(p, "ISOLATED", new Color(150, 225, 120));
+            patients.remove(p);
+            isolationWard.add(p);
+            String m = nameOf(p) + " was moved to the isolation ward  (" + isolationWard.size() + "/" + isolationBeds() + ").";
+            currentEvent = m;
+            addNotice(m, new Color(150, 225, 120));
+            playSound("goal");
+            return true;
+        }
+
+        /** Isolation ward: no one catches anything from them, hp drains slowly, and after a while they are treated (uses medicine). */
+        private void updateIsolationCare(long now) {
+            for (PatientData q : isolationWard) {
+                if (now - q.isoSince < 45_000L || medicine < costMedicine()) continue;
+                medicine = Math.max(0, medicine - costMedicine());
+                q.need = "HEALTHY";
+                q.hp = Math.min(100f, q.hp + 20f);
+                q.needTimer = now;
+                q.masked = false;
+                q.maskChecked = false;
+                q.posX = ISO_DOOR_X;
+                q.currentY = ISO_DOOR_Y;
+                q.isInside = false;
+                q.floor = 1;
+                q.destInside = false;
+                q.targetX = q.posX;
+                q.targetY = q.currentY;
+                q.orderedToRoom = true;
+                resetNav(q.nav);
+                isolationWard.remove(q);
+                patients.add(q);
+                dayTreated++;
+                checkDailyGoals();
+                score += 20;
+                addPop(q, "RECOVERED", new Color(132, 214, 165));
+                String m = nameOf(q) + " recovered in isolation and is heading back to " + hisOf(q) + " room.";
+                currentEvent = m;
+                addNotice(m, new Color(132, 214, 165));
+            }
+        }
+
+        private void updateIsolationTick() {
+            if (isolationWard.isEmpty() || tutorialActive) return;
+            for (PatientData q : isolationWard) {
+                q.hp -= needDecay() * 0.35f;
+                if (day <= 2 && q.hp < 6f) q.hp = 6f;
+                if (q.hp <= 0f) {
+                    isolationWard.remove(q);
+                    score -= 100;
+                    recordDeath(q);
+                }
+            }
+        }
+
+        private void buyMasks() {
+            if (hirePanelOpen || storagePanelOpen || endScreenOpen) return;
+            int cost = 30;
+            if (masks >= MASK_CAP) {
+                addNotice("The mask box is full.", new Color(190, 205, 212));
+            } else if (currencyPoints < cost) {
+                addNotice("Not enough supply points for masks (" + cost + ").", new Color(240, 140, 95));
+            } else {
+                currencyPoints -= cost;
+                masks = Math.min(MASK_CAP, masks + 4);
+                addNotice("Bought 4 masks  (-" + cost + " pts).  Masks: " + masks, new Color(210, 236, 244));
+                playSound("goal");
+            }
+        }
+
+        /** Keeps the run's numbers for the end-of-run report. */
+        private void sampleStats() {
+            if (secondsRemaining % 10 != 0) return;
+            int x = (day - 1) * DAY_DURATION_SECONDS + (DAY_DURATION_SECONDS - secondsRemaining);
+            samples.add(new int[]{x, food + storedStock[0], water + storedStock[1], medicine + storedStock[2], score, masks});
+            if (samples.size() > 1400) {                       // endless runs: keep it light, drop every other old sample
+                for (int i = samples.size() - 2; i >= 0; i -= 2) samples.remove(i);
+            }
+        }
+
+        private void recordDayHistory() {
+            history.add(new int[]{day, sumDischarged, sumLost, infectionsToday, score,
+                    food + storedStock[0], water + storedStock[1], medicine + storedStock[2], masks});
+            historyLastDay = day;
+        }
+
+        // ---- personality text ----
+        private String traitStory(PatientData p) {
+            String He = cap(heOf(p)), his = hisOf(p);
+            int v = Math.floorMod(p.id, 3);
+            switch (traitOf(p)) {
+                case TRAIT_ANXIOUS:
+                    return v == 0 ? He + " counts the days on " + his + " fingers and checks " + his + " temperature twice an hour."
+                            : v == 1 ? He + " hasn't slept properly since the news broke. Every cough in the hall makes " + himOf(p) + " flinch."
+                            : He + " keeps a little notebook of every symptom " + heOf(p) + " has ever felt.";
+                case TRAIT_STUBBORN:
+                    return v == 0 ? He + " never takes advice the first time. " + He + " says rules are for people with no plan."
+                            : v == 1 ? He + " argued with three doctors before agreeing to come here, and still thinks " + heOf(p) + " didn't need to."
+                            : He + " dug in " + his + " heels at the gate. Orders feel like insults to " + himOf(p) + ".";
+                case TRAIT_KIND:
+                    return v == 0 ? He + " shares " + his + " bread with whoever looks hungry and sits with anyone who feels low."
+                            : v == 1 ? He + " volunteered to come early so others could stay home. " + He + " hums to calm the room."
+                            : He + " remembers everyone's name by the second day and asks after their families.";
+                default:
+                    return v == 0 ? He + " has been caught climbing fences since school. " + He + " calls it exploring."
+                            : v == 1 ? He + " thinks every rule has a loophole and loves finding it. The guards know " + himOf(p) + " well."
+                            : He + " pulls pranks to pass the time. Masks, apparently, are \"itchy\".";
+            }
+        }
+
+        private String traitQuip(PatientData p) {
+            switch (traitOf(p)) {
+                case TRAIT_ANXIOUS: return pick(" Is it safe to stand this close to anyone?", " I keep washing my hands. Is that normal?");
+                case TRAIT_STUBBORN: return pick(" And no, I still don't need a mask.", " I'd handle this better if people left me alone.");
+                case TRAIT_KIND: return pick(" How is everyone else holding up?", " If anyone needs company, I'm free.");
+                default: return pick(" The fence by the gate looks easy to climb, by the way.", " Bored. Is there anything fun to break?");
+            }
         }
 
         private String roleOf(NavActor a) {
@@ -422,6 +711,7 @@ public class Program {
                 o.add(gd.duty == 1 ? "Tell them to stop mopping" : "Ask them to mop the yard");
                 o.add(gd.duty == 2 ? "Tell them to stop sweeping" : "Ask them to sweep the leaves");
             }
+            if (talkTarget instanceof PatientData && contagious((PatientData) talkTarget) && !((PatientData) talkTarget).escaping) o.add("Move to isolation ward");
             if (talkTarget instanceof PatientData) {
                 o.add("Ask about their story");
                 if (((PatientData) talkTarget).chatCount > 0) o.add("Ask what they've noticed");
@@ -480,6 +770,8 @@ public class Program {
                 talkReply = setGuardDuty((GuardData) t, choice.startsWith("Ask") ? 1 : 0);
             } else if ((choice.equals("Ask them to sweep the leaves") || choice.equals("Tell them to stop sweeping")) && t instanceof GuardData) {
                 talkReply = setGuardDuty((GuardData) t, choice.startsWith("Ask") ? 2 : 0);
+            } else if (choice.equals("Move to isolation ward") && t instanceof PatientData) {
+                isolatePatient((PatientData) t);
             } else if (choice.equals("Ask about their story") && t instanceof PatientData) {
                 talkReply = storyLine((PatientData) t);
             } else if (choice.equals("Ask what they've noticed") && t instanceof PatientData) {
@@ -534,6 +826,7 @@ public class Program {
                     else line = pick("I... can barely stand. Please, help me.", "Everything's spinning. I need a doctor.");
                     break;
             }
+            if (p.need.equals("HEALTHY") && p.hp >= 50 && p.rand.nextInt(100) < 60) line += traitQuip(p);
             if (p.restless && p.need.equals("HEALTHY")) line += " Between us... I really miss home. I keep thinking about slipping out.";
             int dayNo = Math.max(1, Math.min(QUARANTINE_DAYS, day - p.arrivalDay + 1));
             return "\"" + line + "\"   (Quarantine day " + dayNo + " of " + QUARANTINE_DAYS + ")";
@@ -655,7 +948,7 @@ public class Program {
             Color moodColor = new Color(190, 205, 212);
             if (t instanceof PatientData) {
                 PatientData p = (PatientData) t;
-                sub += "  ·  " + moodOf(p).toLowerCase() + "  ·  HP " + Math.round(Math.max(0, p.hp));
+                sub += "  ·  " + TRAIT_NAMES[traitOf(p)] + "  ·  " + moodOf(p).toLowerCase() + "  ·  HP " + Math.round(Math.max(0, p.hp));
                 moodColor = p.hp > 50 ? new Color(150, 225, 175) : p.hp > 25 ? new Color(250, 210, 125) : new Color(245, 140, 120);
             }
             g.setColor(moodColor);
@@ -1127,6 +1420,13 @@ public class Program {
             m.cause = causeOf(p.need);
             memorial.add(m);
             lostCount++;
+            for (PatientData fr : patients) {
+                if (fr.friendId == p.id) {
+                    fr.friendId = 0;
+                    fr.hp = Math.max(5f, fr.hp - 15f);
+                    addNotice(nameOf(fr) + " is heartbroken over losing " + m.name + ".  (-15 HP)", new Color(230, 150, 170));
+                }
+            }
             addPop(p, "RIP", new Color(240, 110, 95));
             playSound("death");
             shakeUntilNanos = System.nanoTime() + 450_000_000L;
@@ -1176,6 +1476,12 @@ public class Program {
         private void finishRun(boolean won, String reason) {
             if (endScreenOpen) return;
             if (won) score += 500;                               // completion bonus
+            endReportOpen = false;
+            if (day > historyLastDay && DAY_DURATION_SECONDS - secondsRemaining > 20) {     // the unfinished last day counts too
+                history.add(new int[]{day, dischargedCount - dayStartDischarged, lostCount - dayStartLost, infectionsToday, score,
+                        food + storedStock[0], water + storedStock[1], medicine + storedStock[2], masks});
+                historyLastDay = day;
+            }
             endDays = Math.max(0, day - 1);
             endSaved = dischargedCount;
             endLost = lostCount;
@@ -1207,7 +1513,7 @@ public class Program {
 
         /** The buttons on the end screen: a win also offers to keep playing. */
         private String[] endItems() {
-            return runWon ? new String[]{"CONTINUE PLAYING", "PLAY AGAIN", "MAIN MENU"} : new String[]{"PLAY AGAIN", "MAIN MENU"};
+            return runWon ? new String[]{"RUN REPORT", "CONTINUE PLAYING", "PLAY AGAIN", "MAIN MENU"} : new String[]{"RUN REPORT", "PLAY AGAIN", "MAIN MENU"};
         }
 
         /** After a win: carry on with the same shelter, no goal, a fresh set of lives. */
@@ -1217,6 +1523,7 @@ public class Program {
             endlessMode = true;
             lostBaseline = lostCount;
             skipSaveOnExit = false;
+            endReportOpen = false;
             shiftTimers(frozenFor);                               // nothing "happened" while the end screen was up
             String msg = "Endless mode: keep the shelter going. You have " + LOSE_DEATHS + " lives again.";
             currentEvent = msg;
@@ -1228,6 +1535,10 @@ public class Program {
             long now = System.currentTimeMillis();
             if (now - endShownMillis < 900L || now - endLastKeyMillis < 130L) return;
             endLastKeyMillis = now;
+            if (endReportOpen) {                                  // any menu key leaves the report
+                endReportOpen = false;
+                return;
+            }
             switch (keyCode) {
                 case KeyEvent.VK_W:
                 case KeyEvent.VK_UP:
@@ -1241,7 +1552,8 @@ public class Program {
                 case KeyEvent.VK_ENTER: {
                     interactionKeyDown = true;                    // a held E must not fire in the new game
                     String choice = endItems()[Math.min(endRow, endItems().length - 1)];
-                    if (choice.equals("CONTINUE PLAYING")) continueEndless();
+                    if (choice.equals("RUN REPORT")) endReportOpen = true;
+                    else if (choice.equals("CONTINUE PLAYING")) continueEndless();
                     else if (choice.equals("PLAY AGAIN")) startNewGame();
                     else goToMainMenu();
                     break;
@@ -1254,6 +1566,10 @@ public class Program {
         private void renderEndScreen(Graphics2D g) {
             g.setColor(new Color(0, 0, 0, 205));
             g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            if (endReportOpen) {
+                renderRunReport(g);
+                return;
+            }
             Color accent = runWon ? new Color(109, 198, 146) : endlessMode ? new Color(236, 170, 60) : new Color(225, 112, 83);
             String[] items = endItems();
             int panelW = 780, panelH = 486 + items.length * 54;
@@ -1333,7 +1649,8 @@ public class Program {
             // buttons
             String[] hints = new String[items.length];
             for (int i = 0; i < items.length; i++) {
-                hints[i] = items[i].equals("CONTINUE PLAYING") ? "Keep going with the same shelter - no goal, " + LOSE_DEATHS + " fresh lives."
+                hints[i] = items[i].equals("RUN REPORT") ? "Charts of residents saved and lost, supplies, score and infections."
+                        : items[i].equals("CONTINUE PLAYING") ? "Keep going with the same shelter - no goal, " + LOSE_DEATHS + " fresh lives."
                         : items[i].equals("PLAY AGAIN") ? "Start a brand new run - can you beat your best?" : "Back to the title screen.";
             }
             int by0 = py + 392;
@@ -1361,6 +1678,14 @@ public class Program {
             ensurePatientTraits(p);
             int dayNo = Math.max(1, Math.min(QUARANTINE_DAYS, day - p.arrivalDay + 1));
             String name = nameOf(p);
+            int stage = p.storyStage++ % 3;
+            if (stage == 0) return "\"" + name + " used to be " + JOBS[Math.floorMod(p.id * 5 + 2, JOBS.length)] + ". " + traitStory(p) + "\"";
+            if (stage == 1) {
+                String fn = friendNameOf(p);
+                String fl = fn != null ? "Spending time with " + fn + " is what keeps " + himOf(p) + " going. "
+                        : p.friendId > 0 ? "Hasn't been the same since losing a friend here. " : "Keeps to " + himOf(p) + "self mostly. ";
+                return fl + cap(heOf(p)) + " can't wait to see " + hisOf(p) + " " + p.waitingFor + ".";
+            }
             String status;
             if (dayNo <= 1) status = name + " only arrived today and is still finding " + hisOf(p) + " feet.";
             else if (dayNo >= QUARANTINE_DAYS) status = name + " has been here " + dayNo + " days - " + heOf(p) + " goes home at dawn!";
@@ -1404,12 +1729,14 @@ public class Program {
         }
 
         // ---------- PAUSE MENU (press BACKSPACE) ----------
-        private static final String[] PAUSE_ITEMS = {"RESUME", "SAVE GAME", "SAVE & MAIN MENU"};
+        private static final String[] PAUSE_ITEMS = {"RESUME", "SAVE GAME", "SETTINGS", "SAVE & MAIN MENU"};
         private static final String[] PAUSE_HINTS = {
                 "Back to the shelter.", "Write your progress to the save file.",
-                "Save, then go back to the main menu.",
+                "Music and sound volume.", "Save, then go back to the main menu.",
         };
         private boolean pauseMenuOpen = false;
+        private boolean pauseSettingsOpen = false;      // the volume page inside the pause menu
+        private int pauseSetRow = 0;                    // 0 music, 1 effects, 2 mute, 3 back
         private int pauseMenuRow = 0;
         private boolean pauseConfirmErase = false;
         private long pauseStartMillis = 0L;
@@ -1575,6 +1902,11 @@ public class Program {
             int playKind = 0, playFloor = 1, playFacing = FACE_DOWN;
             float playX, playY;
             long playStartMillis = 0L, playUntilMillis = 0L, nextPlayMillis = 0L;
+            // contagion, personality
+            boolean masked = false, maskChecked = false;
+            int friendId = -1;               // -1 not decided yet, 0 no friend, else the id of their friend
+            long isoSince = 0L;              // when they entered the isolation ward
+            int storyStage = 0;
             Random rand = new Random();
 
             public PatientData(int id, float startX, float startY, boolean isInside, int floor) {
@@ -1948,14 +2280,14 @@ public class Program {
                 else openPauseMenu();
             });
             // ESC = close a panel, otherwise step back out of the building
-            Input.keyboard().onKeyPressed(KeyEvent.VK_M, e -> {
-                soundOn = !soundOn;
-                currentEvent = soundOn ? "Sound on  (M to mute)." : "Sound muted  (M to unmute).";
-            });
+            Input.keyboard().onKeyPressed(KeyEvent.VK_M, e -> toggleMute());
             Input.keyboard().onKeyPressed(KeyEvent.VK_SPACE, e -> { if (cardOpen() && !endScreenOpen && !pauseMenuOpen) cardKey(KeyEvent.VK_SPACE); });
             Input.keyboard().onKeyPressed(KeyEvent.VK_ESCAPE, e -> {
                 if (endScreenOpen || cardOpen()) return;
-                if (pauseMenuOpen) closePauseMenu();
+                if (pauseMenuOpen) {
+                    if (pauseSettingsOpen) pauseSettingsOpen = false;     // ESC steps back out of the volume page first
+                    else closePauseMenu();
+                }
                 else if (talkTarget != null) closeTalk();
                 else if (hirePanelOpen) hirePanelOpen = false;
                 else if (storagePanelOpen) storagePanelOpen = false;
@@ -1971,6 +2303,8 @@ public class Program {
             bindKey(KeyEvent.VK_H, e -> { if (!hKeyHeld) { hKeyHeld = true; toggleHirePanel(); } });
             Input.keyboard().onKeyReleased(KeyEvent.VK_H, e -> hKeyHeld = false);
             bindKey(KeyEvent.VK_T, e -> skipTutorial());
+            bindKey(KeyEvent.VK_I, e -> isolateNearestSick());
+            bindKey(KeyEvent.VK_K, e -> buyMasks());
             bindKey(KeyEvent.VK_MINUS, e -> { if (!hirePanelOpen && !storagePanelOpen) skipDaylight(); });
             Input.keyboard().onKeyPressed(KeyEvent.VK_F11, e -> {
                 if (!displayModeKeyDown) {
@@ -1996,6 +2330,7 @@ public class Program {
         private void openPauseMenu() {
             if (transitionActive() || cardOpen()) return;
             pauseMenuOpen = true;
+            pauseSettingsOpen = false;
             pauseMenuRow = 0;
             pauseConfirmErase = false;
             pauseMessage = "";
@@ -2006,6 +2341,7 @@ public class Program {
             if (!pauseMenuOpen) return;
             shiftTimers(System.currentTimeMillis() - pauseStartMillis);   // the game was frozen: nothing "happened" meanwhile
             pauseMenuOpen = false;
+            pauseSettingsOpen = false;
             pauseConfirmErase = false;
         }
 
@@ -2059,6 +2395,10 @@ public class Program {
             long now = System.currentTimeMillis();
             if (now - pauseLastKeyMillis < 110) return;
             pauseLastKeyMillis = now;
+            if (pauseSettingsOpen) {
+                pauseSettingsKey(keyCode);
+                return;
+            }
             int rows = PAUSE_ITEMS.length;
             switch (keyCode) {
                 case KeyEvent.VK_W:
@@ -2080,6 +2420,57 @@ public class Program {
             }
         }
 
+        /** The volume page of the pause menu: W/S pick a row, A/D change it. */
+        private void pauseSettingsKey(int keyCode) {
+            switch (keyCode) {
+                case KeyEvent.VK_W:
+                case KeyEvent.VK_UP:
+                    pauseSetRow = (pauseSetRow + 3) % 4;
+                    break;
+                case KeyEvent.VK_S:
+                case KeyEvent.VK_DOWN:
+                    pauseSetRow = (pauseSetRow + 1) % 4;
+                    break;
+                case KeyEvent.VK_A:
+                case KeyEvent.VK_LEFT:
+                    adjustSetting(-1);
+                    break;
+                case KeyEvent.VK_D:
+                case KeyEvent.VK_RIGHT:
+                    adjustSetting(1);
+                    break;
+                case KeyEvent.VK_E:
+                case KeyEvent.VK_ENTER:
+                    if (pauseSetRow == 2) toggleMute();
+                    else if (pauseSetRow == 3) pauseSettingsOpen = false;
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        private void adjustSetting(int dir) {
+            if (pauseSetRow == 0) {
+                Settings.music = Settings.clamp(Settings.music + dir * 0.05f);
+                Music.refreshVolume();
+                Settings.save();
+            } else if (pauseSetRow == 1) {
+                Settings.sfx = Settings.clamp(Settings.sfx + dir * 0.05f);
+                Settings.save();
+                Settings.beep();
+            } else if (pauseSetRow == 2) {
+                toggleMute();
+            }
+        }
+
+        private void toggleMute() {
+            soundOn = !soundOn;
+            Settings.muted = !soundOn;
+            Music.setMuted(!soundOn);
+            Settings.save();
+            currentEvent = soundOn ? "Sound on  (M to mute)." : "Sound muted  (M to unmute).";
+        }
+
         private void pauseMenuSelect() {
             switch (pauseMenuRow) {
                 case 0:
@@ -2089,6 +2480,10 @@ public class Program {
                     pauseMessage = saveGame() ? "Progress saved." : "Could not write the save file!";
                     break;
                 case 2:
+                    pauseSettingsOpen = true;
+                    pauseSetRow = 0;
+                    break;
+                case 3:
                     if (saveGame()) {
                         goToMainMenu();
                     } else {
@@ -3633,6 +4028,7 @@ public class Program {
             updatePedestrians();
             updateWeather();
             updateTutorial();
+            updateContagion();
 
             List<PatientData> deadPatients = new ArrayList<>();
             for (PatientData p : patients) {
@@ -3649,6 +4045,7 @@ public class Program {
                     }
                 } else if (!tutorialActive) {   // no one gets worse while you are still learning
                     float decay = p.lyingDown ? needDecay() * LYING_DECAY_FACTOR : needDecay();
+                    decay *= traitDecay(p);
                     if (priorityWard >= 0 && p.ward != priorityWard) decay *= 1.4f;      // outbreak: the other ward is neglected today
                     p.hp -= decay;
                     if (day <= 2 && p.hp < 6f) p.hp = 6f;                                 // nobody dies in the first two days
@@ -3679,6 +4076,7 @@ public class Program {
                 for (PatientData dp : deadPatients) recordDeath(dp);
                 patients.removeAll(deadPatients);
             }
+            updateIsolationTick();
 
             for (DoctorData d : doctors) {
                 updateDoctor(d);
@@ -3694,6 +4092,7 @@ public class Program {
                 lastTickTime = currentTime;
                 runStorageAutoRestock();
                 checkLowSupplies();
+                sampleStats();
                 if (lateTruckPending && secondsRemaining <= 110) {            // the delayed truck finally arrives
                     lateTruckPending = false;
                     deliverSupplies(1.0f, "The late supply truck");
@@ -4281,7 +4680,7 @@ public class Program {
             for (PatientData q : patients) {
                 if (q == p || q.ward != p.ward || q.playState != 0 || nowMs < q.nextPlayMillis || !freeToSocialise(q)) continue;
                 double d = Math.hypot(q.posX - p.posX, q.currentY - p.currentY)
-                        + (q.isInside != p.isInside ? 400 : 0) + (q.floor != p.floor ? 200 : 0);
+                        + (q.isInside != p.isInside ? 400 : 0) + (q.floor != p.floor ? 200 : 0) - (q.id == p.friendId ? 350 : 0);
                 if (d < best) {
                     best = d;
                     partner = q;
@@ -5399,6 +5798,7 @@ public class Program {
             dayStartScore = score;
             dayStartLost = lostCount;
             dayStartDischarged = dischargedCount;
+            infectionsToday = 0;
             List<Integer> pool = new ArrayList<>(Arrays.asList(0, 1, 2, 3));
             if (weather == WEATHER_RAIN || stormDay) pool.add(4);          // only ask for mopping when there is rain about
             if (day <= 1) pool.remove(Integer.valueOf(1));
@@ -5445,6 +5845,7 @@ public class Program {
             sumDischarged = dischargedCount - dayStartDischarged;
             sumSupplies = daySupplies;
             sumScore = score - dayStartScore;
+            recordDayHistory();
             summaryLines.clear();
             for (DailyGoal g : dailyGoals) {
                 summaryLines.add((g.done ? "[x] " : "[ ] ") + g.text + (g.done ? "   +" + g.reward + " pts"
@@ -5927,7 +6328,7 @@ public class Program {
         }
 
         // ---------- SOUND (generated in code - no audio files needed; press M to mute) ----------
-        private boolean soundOn = true, soundBroken = false;
+        private boolean soundOn = !Settings.muted, soundBroken = false;
         private static final float SFX_RATE = 22050f;
         private final java.util.Map<String, javax.sound.sampled.Clip> sfxClips = new java.util.HashMap<>();
         private javax.sound.sampled.Clip rainClip, cricketClip;
@@ -5974,7 +6375,7 @@ public class Program {
         }
 
         private void playSound(String kind) {
-            if (!soundOn || soundBroken) return;
+            if (!soundOn || soundBroken || Settings.sfx <= 0.01f) return;
             try {
                 javax.sound.sampled.Clip clip = sfxClips.get(kind);
                 if (clip == null) {
@@ -5984,6 +6385,7 @@ public class Program {
                     sfxClips.put(kind, clip);
                 }
                 if (clip.isRunning()) clip.stop();
+                setClipGain(clip, Settings.db(Settings.sfx));
                 clip.setFramePosition(0);
                 clip.start();
             } catch (Throwable t) {
@@ -6048,7 +6450,7 @@ public class Program {
 
         /** Rain hiss while it rains in the yard, crickets on calm nights; both stop indoors and while a menu is open. */
         private void updateAmbient() {
-            boolean outdoors = insideBuilding == null && !pauseMenuOpen && !endScreenOpen && !cardOpen() && soundOn && !soundBroken;
+            boolean outdoors = insideBuilding == null && !pauseMenuOpen && !endScreenOpen && !cardOpen() && soundOn && !soundBroken && Settings.sfx > 0.01f;
             boolean wantRain = outdoors && rainIntensity > 0.3f;
             boolean wantCrickets = outdoors && !wantRain && darkness() > 0.55;
             try {
@@ -6056,6 +6458,8 @@ public class Program {
                 else if (!wantRain && rainClip != null) { rainClip.stop(); rainClip.close(); rainClip = null; }
                 if (wantCrickets && cricketClip == null) cricketClip = loopClip(false);
                 else if (!wantCrickets && cricketClip != null) { cricketClip.stop(); cricketClip.close(); cricketClip = null; }
+                if (rainClip != null) setClipGain(rainClip, -6f + Settings.db(Settings.sfx));          // follow the effects slider
+                if (cricketClip != null) setClipGain(cricketClip, -2f + Settings.db(Settings.sfx));
             } catch (Throwable t) {
                 soundBroken = true;
                 rainClip = null;
@@ -6150,6 +6554,9 @@ public class Program {
             // the supply truck unloads into the STORAGE ROOM - move it to the supply line yourself (or switch on auto-restock)
             EventCard todaysEvent = rollDawnEvent();     // may hold back the truck (late-truck event) - see buildEvent
             if (!lateTruckPending) deliverSupplies(1.0f, "Supply truck");
+            int maskDrop = 3 + day / 6;
+            masks = Math.min(MASK_CAP, masks + maskDrop);
+            if (day == 2) addNotice("Illness SPREADS now: sick residents infect neighbours. Press I next to a sick resident to isolate them. Masks (K) slow it.", new Color(160, 220, 110));
             currencyPoints += 100;           // daily budget (was 250): credits are tight now
             waste = Math.min(100, waste + 10);
             score += 70;
@@ -6257,6 +6664,8 @@ public class Program {
                     g.setColor(new Color(30, 35, 42));
                     g.fillRect(0, 0, screenWidth, screenHeight);
                 }
+                renderLampPosts(g);
+                renderIsolationWard(g);
                 for (RoadTrafficCar car : roadTraffic) {
                     drawRoadCar(g, car);
                 }
@@ -6358,6 +6767,11 @@ public class Program {
 
         /** Indoors: the lights hum and now and then stutter or cut out for a moment, like an old building. */
         private void renderOldBuildingFlicker(Graphics2D g) {
+            double cut = blackoutTonight ? smooth((darkness() - 0.3) / 0.2) : 0.0;
+            if (cut > 0.01) {                       // storm blackout: every interior light is dead
+                renderInteriorBlackout(g, cut);
+                return;
+            }
             long ms = System.currentTimeMillis();
             float alpha = 0.03f + 0.012f * (float) Math.sin(ms / 140.0);               // a constant weak hum
             long slot = ms / 4200L;                                                    // every ~4 s there may be a stutter (rarely)
@@ -6376,7 +6790,261 @@ public class Program {
             }
         }
 
+        /** Blackout indoors: the room is almost black; only a small pool of light follows the overseer's torch, with a faint spark now and then. */
+        private void renderInteriorBlackout(Graphics2D g, double cut) {
+            long ms = System.currentTimeMillis();
+            float wobble = 1f + 0.04f * (float) Math.sin(ms / 170.0);
+            float radius = 170f * wobble;
+            float cx = overseerX + PLAYER_WIDTH / 2f, cy = overseerY + PLAYER_HEIGHT / 2f;
+            int edge = (int) Math.round(232 * cut), mid = (int) Math.round(150 * cut);
+            Graphics2D d = (Graphics2D) g.create();
+            d.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy), radius,
+                    new float[]{0f, 0.45f, 1f},
+                    new Color[]{new Color(3, 5, 12, 0), new Color(3, 5, 12, mid), new Color(3, 5, 12, edge)}));
+            d.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            d.dispose();
+        }
+
+        // ---------- contagion drawing ----------
+        /** The isolation ward is the small building by the wall: a red cross over the door and a dot per bed. */
+        private void renderIsolationWard(Graphics2D g) {
+            int cx = 210, cy = 400;
+            g.setColor(new Color(236, 240, 238));
+            g.fillRoundRect(cx - 11, cy - 11, 22, 22, 6, 6);
+            g.setColor(new Color(206, 52, 56));
+            g.fillRect(cx - 7, cy - 2, 14, 4);
+            g.fillRect(cx - 2, cy - 7, 4, 14);
+            int beds = isolationBeds();
+            for (int i = 0; i < beds; i++) {
+                int bx = cx - (beds * 9) / 2 + 4 + i * 9;
+                g.setColor(new Color(10, 16, 24, 200));
+                g.fillOval(bx - 4, cy + 14, 8, 8);
+                g.setColor(i < isolationWard.size() ? new Color(214, 70, 70) : new Color(110, 190, 130));
+                g.fillOval(bx - 3, cy + 15, 6, 6);
+            }
+        }
+
+        /** A pale green haze around contagious, unmasked residents shows who is spreading illness. */
+        private void drawContagionAura(Graphics2D g, PatientData p, int x, int y) {
+            if (!contagious(p) || p.masked) return;
+            float pulse = 0.75f + 0.25f * (float) Math.sin(System.currentTimeMillis() / 260.0 + p.id);
+            float r = (p.isInside ? 46f : 36f);
+            float cx = x + PLAYER_WIDTH / 2f, cy = y - 4f;
+            g.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy), r,
+                    new float[]{0f, 1f}, new Color[]{new Color(150, 230, 90, Math.round(120 * pulse)), new Color(150, 230, 90, 0)}));
+            g.fillOval((int) (cx - r), (int) (cy - r), (int) (2 * r), (int) (2 * r));
+        }
+
+        private void drawMask(Graphics2D g, PatientData p, int x, int y) {
+            if (!p.masked || !contagious(p)) return;
+            g.setColor(new Color(236, 244, 246));
+            g.fillRoundRect(x + PLAYER_WIDTH / 2 - 5, y - 7, 10, 5, 3, 3);
+            g.setColor(new Color(120, 170, 190));
+            g.drawRoundRect(x + PLAYER_WIDTH / 2 - 5, y - 7, 10, 5, 3, 3);
+        }
+
+        /** Small status pill under the HUD: masks, isolation beds, how many are sick, and the I-key prompt. */
+        private void renderContagionHud(Graphics2D g) {
+            if (day <= 1 && infectionsTotal == 0 && masks == 4 && isolationWard.isEmpty()) return;
+            int sick = 0;
+            for (PatientData p : patients) if (contagious(p)) sick++;
+            PatientData near = nearestIsolable();
+            int w = 262, h = near != null ? 44 : 26;
+            int x = WORLD_WIDTH - 24 - w, y = 136;
+            g.setColor(new Color(8, 15, 23, 205));
+            g.fillRoundRect(x, y, w, h, 9, 9);
+            g.setColor(new Color(150, 225, 120));
+            g.fillRoundRect(x, y, 3, h, 3, 3);
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setColor(new Color(210, 236, 244));
+            g.drawString("MASKS " + masks, x + 14, y + 17);
+            g.setColor(isolationWard.size() >= isolationBeds() ? new Color(240, 150, 125) : new Color(150, 225, 120));
+            g.drawString("ISOLATION " + isolationWard.size() + "/" + isolationBeds(), x + 82, y + 17);
+            g.setColor(sick > 0 ? new Color(255, 222, 149) : new Color(151, 177, 188));
+            g.drawString("SICK " + sick, x + 178, y + 17);
+            g.setColor(new Color(151, 177, 188));
+            g.drawString("K BUY", x + 218, y + 17);
+            if (near != null) {
+                g.setColor(new Color(255, 240, 205));
+                g.drawString("[I]  ISOLATE " + nameOf(near).toUpperCase(), x + 14, y + 36);
+            }
+        }
+
+        // ---------- run report ----------
+        /** A round top value that divides evenly into the chart's four grid steps. */
+        private static int niceMax(int v) {
+            if (v <= 4) return 4;
+            if (v <= 8) return 8;
+            if (v <= 12) return 12;
+            if (v <= 16) return 16;
+            if (v <= 20) return 20;
+            int mag = 1;
+            while (mag * 10 < v) mag *= 10;
+            for (int m : new int[]{2, 4, 8, 10}) if (m * mag >= v) return m * mag;
+            return 20 * mag;
+        }
+
+        private Rectangle chartFrame(Graphics2D g, int x, int y, int w, int h, String title, String note) {
+            g.setColor(new Color(24, 40, 52, 225));
+            g.fillRoundRect(x, y, w, h, 12, 12);
+            g.setColor(new Color(70, 96, 110, 170));
+            g.drawRoundRect(x, y, w, h, 12, 12);
+            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString(title, x + 16, y + 22);
+            if (note != null) {
+                g.setFont(new Font("SansSerif", Font.PLAIN, 10));
+                g.setColor(new Color(151, 177, 188));
+                g.drawString(note, x + w - 16 - g.getFontMetrics().stringWidth(note), y + 22);
+            }
+            return new Rectangle(x + 46, y + 38, w - 46 - 18, h - 38 - 28);
+        }
+
+        private void chartGrid(Graphics2D g, Rectangle pl, int yMax, int yMin) {
+            g.setFont(new Font("SansSerif", Font.PLAIN, 9));
+            for (int i = 0; i <= 4; i++) {
+                int gy = pl.y + pl.height - (int) Math.round(pl.height * i / 4.0);
+                g.setColor(new Color(92, 119, 132, i == 0 ? 190 : 80));
+                g.drawLine(pl.x, gy, pl.x + pl.width, gy);
+                g.setColor(new Color(151, 177, 188));
+                String lab = String.valueOf(Math.round(yMin + (yMax - yMin) * i / 4.0));
+                g.drawString(lab, pl.x - 6 - g.getFontMetrics().stringWidth(lab), gy + 3);
+            }
+        }
+
+        private void emptyChart(Graphics2D g, Rectangle pl) {
+            g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+            g.setColor(new Color(151, 177, 188));
+            String t = "Not enough data yet.";
+            g.drawString(t, pl.x + (pl.width - g.getFontMetrics().stringWidth(t)) / 2, pl.y + pl.height / 2);
+        }
+
+        private void barChart(Graphics2D g, int x, int y, int w, int h, String title, int[] colA, Color ca, int[] colB, Color cb, String note) {
+            Rectangle pl = chartFrame(g, x, y, w, h, title, note);
+            int n = colA.length;
+            int top = 1;
+            for (int v : colA) top = Math.max(top, v);
+            if (colB != null) for (int v : colB) top = Math.max(top, v);
+            int yMax = niceMax(top);
+            chartGrid(g, pl, yMax, 0);
+            if (n == 0) { emptyChart(g, pl); return; }
+            double group = pl.width / (double) n;
+            int bw = (int) Math.max(3, Math.min(22, group * (colB != null ? 0.36 : 0.6)));
+            g.setFont(new Font("SansSerif", Font.PLAIN, 9));
+            for (int i = 0; i < n; i++) {
+                double gx = pl.x + group * i + group / 2;
+                int hA = (int) Math.round(pl.height * colA[i] / (double) yMax);
+                int off = colB != null ? bw : bw / 2;
+                g.setColor(ca);
+                g.fillRect((int) gx - off, pl.y + pl.height - hA, bw, hA);
+                if (colB != null) {
+                    int hB = (int) Math.round(pl.height * colB[i] / (double) yMax);
+                    g.setColor(cb);
+                    g.fillRect((int) gx, pl.y + pl.height - hB, bw, hB);
+                }
+                if (n <= 12 || i % 2 == 0) {
+                    g.setColor(new Color(151, 177, 188));
+                    String lab = String.valueOf(history.get(i)[0]);
+                    g.drawString(lab, (int) gx - g.getFontMetrics().stringWidth(lab) / 2, pl.y + pl.height + 14);
+                }
+            }
+        }
+
+        private void lineChart(Graphics2D g, int x, int y, int w, int h, String title, int[][] series, Color[] colors, String[] names, boolean fill) {
+            Rectangle pl = chartFrame(g, x, y, w, h, title, null);
+            int top = 1, bottom = 0, maxX = 1;
+            for (int[] smp : samples) maxX = Math.max(maxX, smp[0]);
+            for (int[] ser : series) for (int v : ser) { top = Math.max(top, v); bottom = Math.min(bottom, v); }
+            int yMax = niceMax(top);
+            int yMin = bottom < 0 ? -niceMax(-bottom) : 0;
+            chartGrid(g, pl, yMax, yMin);
+            if (samples.size() < 2) { emptyChart(g, pl); return; }
+            int days = (maxX + DAY_DURATION_SECONDS - 1) / DAY_DURATION_SECONDS;
+            g.setFont(new Font("SansSerif", Font.PLAIN, 9));
+            int step = Math.max(1, days / 10);
+            for (int d = 0; d < days; d += step) {
+                int tx = pl.x + (int) Math.round(pl.width * (d * DAY_DURATION_SECONDS) / (double) maxX);
+                g.setColor(new Color(92, 119, 132, 60));
+                g.drawLine(tx, pl.y, tx, pl.y + pl.height);
+                g.setColor(new Color(151, 177, 188));
+                g.drawString("D" + (d + 1), tx + 2, pl.y + pl.height + 14);
+            }
+            java.awt.Stroke old = g.getStroke();
+            for (int si = 0; si < series.length; si++) {
+                int[] xs = new int[samples.size()], ys = new int[samples.size()];
+                for (int i = 0; i < samples.size(); i++) {
+                    xs[i] = pl.x + (int) Math.round(pl.width * samples.get(i)[0] / (double) maxX);
+                    ys[i] = pl.y + pl.height - (int) Math.round(pl.height * (series[si][i] - yMin) / (double) (yMax - yMin));
+                }
+                if (fill) {
+                    int n = xs.length;
+                    int[] fx = new int[n + 2], fy = new int[n + 2];
+                    System.arraycopy(xs, 0, fx, 0, n);
+                    System.arraycopy(ys, 0, fy, 0, n);
+                    fx[n] = xs[n - 1]; fy[n] = pl.y + pl.height;
+                    fx[n + 1] = xs[0]; fy[n + 1] = pl.y + pl.height;
+                    g.setColor(new Color(colors[si].getRed(), colors[si].getGreen(), colors[si].getBlue(), 46));
+                    g.fillPolygon(fx, fy, n + 2);
+                }
+                g.setColor(colors[si]);
+                g.setStroke(new BasicStroke(2f));
+                g.drawPolyline(xs, ys, xs.length);
+            }
+            g.setStroke(old);
+            int lx = x + w - 16;
+            g.setFont(new Font("SansSerif", Font.BOLD, 9));
+            for (int si = series.length - 1; si >= 0; si--) {
+                int tw = g.getFontMetrics().stringWidth(names[si]);
+                lx -= tw;
+                g.setColor(colors[si]);
+                g.drawString(names[si], lx, y + 22);
+                g.fillRect(lx - 12, y + 14, 8, 8);
+                lx -= 24;
+            }
+        }
+
+        private void renderRunReport(Graphics2D g) {
+            g.setColor(new Color(0, 0, 0, 215));
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            int panelW = 1100, panelH = 650;
+            int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
+            Color accent = new Color(244, 153, 75);
+            g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 252), px, py + panelH, new Color(20, 36, 49, 250)));
+            g.fillRoundRect(px, py, panelW, panelH, 18, 18);
+            g.setColor(new Color(104, 148, 159, 190));
+            g.drawRoundRect(px, py, panelW, panelH, 18, 18);
+            g.setColor(accent);
+            g.fillRoundRect(px, py, panelW, 6, 8, 8);
+            g.setFont(new Font("SansSerif", Font.BOLD, 28));
+            g.drawString("RUN REPORT", px + 30, py + 50);
+            g.setFont(new Font("SansSerif", Font.PLAIN, 13));
+            g.setColor(new Color(214, 226, 230));
+            g.drawString("Saved " + endSaved + "  ·  Lost " + endLost + "  ·  Infections " + infectionsTotal + "  ·  Score " + String.format("%,d", endScore)
+                    + "  ·  Grade " + endGrade, px + 30, py + 74);
+            int gap = 22, cw = (panelW - 60 - gap) / 2, ch = 242;
+            int x1 = px + 30, x2 = x1 + cw + gap, y1 = py + 92, y2 = y1 + ch + gap;
+
+            int n = history.size();
+            int[] saved = new int[n], lost = new int[n], inf = new int[n];
+            for (int i = 0; i < n; i++) { saved[i] = history.get(i)[1]; lost[i] = history.get(i)[2]; inf[i] = history.get(i)[3]; }
+            barChart(g, x1, y1, cw, ch, "RESIDENTS SAVED / LOST PER DAY", saved, new Color(109, 198, 146), lost, new Color(225, 112, 83), "green saved  ·  red lost");
+
+            int m = samples.size();
+            int[][] sup = new int[3][m];
+            int[] sc = new int[m];
+            for (int i = 0; i < m; i++) { for (int k = 0; k < 3; k++) sup[k][i] = samples.get(i)[1 + k]; sc[i] = samples.get(i)[4]; }
+            lineChart(g, x2, y1, cw, ch, "SUPPLIES OVER TIME", sup,
+                    new Color[]{new Color(109, 198, 146), new Color(105, 186, 225), new Color(226, 138, 128)}, new String[]{"FOOD", "WATER", "MEDICINE"}, false);
+            lineChart(g, x1, y2, cw, ch, "SCORE GROWTH", new int[][]{sc}, new Color[]{new Color(245, 200, 112)}, new String[]{"SCORE"}, true);
+            barChart(g, x2, y2, cw, ch, "INFECTIONS PER DAY", inf, new Color(160, 220, 110), null, null, infectionsTotal + " in total");
+
+            g.setFont(new Font("SansSerif", Font.BOLD, 12));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("E / ENTER  BACK", px + 30, py + panelH - 18);
+        }
+
         private void renderOverlays(Graphics2D g) {
+            renderContagionHud(g);
             renderPopTexts(g);
             renderGoalsCard(g);
             renderTutorial(g);
@@ -6481,6 +7149,85 @@ public class Program {
             glow.dispose();
         }
 
+        // ---------- street lamps, lit windows, door lights ----------
+        private static final int[][] LAMPS = {          // base x, base y (world pixels)
+                {309, 338}, {509, 338}, {716, 236}, {1066, 330}, {312, 428},
+                {100, 598}, {225, 598}, {1010, 598}, {1160, 598}};
+        private static final int[] WIN_COLS_X = {158, 208, 258, 358, 408, 458, 560, 610, 660};
+        private static final int[] WIN_ROWS_Y = {108, 153, 197, 237};
+        private static final int[] SMALL_WIN_X = {165, 210, 255};
+        private static final int[] DOOR_X = {208, 408, 610, 210};
+        private static final int[] DOOR_Y = {268, 268, 268, 455};
+
+        private boolean lampsPowered() {
+            return !(blackoutTonight && darkness() > 0.3);
+        }
+
+        /** The lamp posts themselves (always there; the bulb only shines when it is dark and the power is on). */
+        private void renderLampPosts(Graphics2D g) {
+            boolean lit = lampsPowered() && darkness() > 0.3;
+            for (int[] l : LAMPS) {
+                int x = l[0], y = l[1];
+                g.setColor(new Color(0, 0, 0, 60));
+                g.fillOval(x - 7, y - 3, 14, 6);
+                g.setColor(new Color(36, 40, 50));
+                g.fillRect(x - 4, y - 4, 8, 4);
+                g.fillRect(x - 1, y - 32, 3, 29);
+                g.setColor(new Color(58, 64, 78));
+                g.fillRect(x - 6, y - 37, 12, 6);
+                g.setColor(lit ? new Color(255, 238, 168) : new Color(150, 156, 160));
+                g.fillRect(x - 4, y - 36, 8, 3);
+            }
+        }
+
+        /** Night glow (drawn over the tint): lamp pools, windows in the buildings, lights over the doors. */
+        private void renderOutdoorLights(Graphics2D g, double lamp) {
+            long ms = System.currentTimeMillis();
+            java.awt.Composite old = g.getComposite();
+            for (int[] l : LAMPS) {
+                float cx = l[0], cy = l[1] - 34;
+                int a = (int) Math.round(120 * lamp);
+                float r = l[1] > 560 ? 70f : 96f;
+                g.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy + 14), r,
+                        new float[]{0f, 0.5f, 1f},
+                        new Color[]{new Color(255, 214, 130, a), new Color(255, 200, 110, a / 3), new Color(255, 200, 110, 0)}));
+                g.fillOval((int) (cx - r), (int) (cy + 14 - r), (int) (2 * r), (int) (2 * r));
+                g.setColor(new Color(255, 244, 190, (int) Math.round(235 * lamp)));
+                g.fillRect((int) cx - 4, (int) cy + 1, 8, 3);
+            }
+            // door lamps
+            for (int i = 0; i < DOOR_X.length; i++) {
+                float cx = DOOR_X[i], cy = DOOR_Y[i];
+                int a = (int) Math.round(130 * lamp);
+                g.setPaint(new java.awt.RadialGradientPaint(new java.awt.geom.Point2D.Float(cx, cy + 12), 44f,
+                        new float[]{0f, 1f}, new Color[]{new Color(255, 214, 130, a), new Color(255, 200, 110, 0)}));
+                g.fillOval((int) cx - 44, (int) cy + 12 - 44, 88, 88);
+                g.setColor(new Color(255, 240, 180, (int) Math.round(230 * lamp)));
+                g.fillRect((int) cx - 3, (int) cy - 2, 6, 3);
+            }
+            // windows: most are lit, a few stay dark, one or two buzz
+            int idx = 0;
+            for (int row = 0; row < WIN_ROWS_Y.length; row++) {
+                for (int col = 0; col < WIN_COLS_X.length; col++, idx++) {
+                    drawGlowWindow(g, WIN_COLS_X[col], WIN_ROWS_Y[row], 22, 20, idx, ms, lamp);
+                }
+            }
+            for (int i = 0; i < SMALL_WIN_X.length; i++) drawGlowWindow(g, SMALL_WIN_X[i], 431, 22, 16, 100 + i, ms, lamp);
+            g.setComposite(old);
+        }
+
+        private void drawGlowWindow(Graphics2D g, int cx, int cy, int w, int h, int idx, long ms, double lamp) {
+            int hash = (idx * 2654435761L % 7 + 7) % 7 == 0 ? 0 : 1;         // roughly 1 in 7 windows is dark
+            if (hash == 0) return;
+            double buzz = 1.0;
+            if (idx % 11 == 3) buzz = 0.75 + 0.25 * Math.sin(ms / 230.0 + idx);   // a tired old bulb
+            int a = (int) Math.round(215 * lamp * buzz);
+            g.setColor(new Color(255, 222, 140, Math.max(0, Math.min(255, a))));
+            g.fillRect(cx - w / 2, cy - h / 2, w, h);
+            g.setColor(new Color(255, 190, 90, (int) Math.round(55 * lamp * buzz)));
+            g.fillRect(cx - w / 2 - 3, cy - h / 2 - 3, w + 6, h + 6);
+        }
+
         /** Applies the outdoor night tint and draws lightweight warm beams around lights. */
         private void renderNightLighting(Graphics2D g) {
             Graphics2D lighting = (Graphics2D) g.create();
@@ -6491,6 +7238,12 @@ public class Program {
             if (blackoutTonight && dark > 0.3) {             // storm blackout: no lamps, much darker
                 lighting.setColor(new Color(2, 4, 14, (int) Math.round(105 * dark)));
                 lighting.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+                lighting.setColor(new Color(255, 229, 133, 125));            // only the guards' flashlights still work
+                for (GuardData guard : guards) {
+                    if (guard.inStorage) continue;
+                    double[] origin = guardBeamOrigin(guard);
+                    lighting.fillPolygon(beamPolygon(origin[0], origin[1], Math.cos(guard.flashlightAngle), Math.sin(guard.flashlightAngle)));
+                }
                 lighting.dispose();
                 return;
             }
@@ -6498,6 +7251,8 @@ public class Program {
                 lighting.dispose();
                 return;
             }
+
+            renderOutdoorLights(lighting, lamp);
 
             // Add simple translucent beams over the tint. Avoid per-frame clear compositing,
             // which can force the renderer into expensive software blending on large areas.
@@ -6682,10 +7437,64 @@ public class Program {
             }
         }
 
+        // ---------- PAUSE MENU: settings page ----------
+        private void renderPauseSettings(Graphics2D g) {
+            int panelW = 540, panelH = 380;
+            int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
+            g.setPaint(new GradientPaint(px, py, new Color(15, 27, 40, 252), px, py + panelH, new Color(20, 36, 49, 250)));
+            g.fillRoundRect(px, py, panelW, panelH, 16, 16);
+            g.setColor(new Color(104, 148, 159, 190));
+            g.drawRoundRect(px, py, panelW, panelH, 16, 16);
+            g.setColor(new Color(244, 153, 75));
+            g.fillRoundRect(px, py, panelW, 4, 8, 8);
+            g.setFont(new Font("SansSerif", Font.BOLD, 22));
+            g.setColor(new Color(244, 244, 236));
+            g.drawString("SETTINGS", px + 26, py + 46);
+            String[] names = {"MUSIC", "SOUND EFFECTS", "MUTE ALL SOUND", "BACK"};
+            for (int i = 0; i < 4; i++) {
+                int ry = py + 74 + i * 62;
+                boolean selected = i == pauseSetRow;
+                g.setColor(selected ? new Color(36, 58, 70, 235) : new Color(24, 40, 52, 200));
+                g.fillRoundRect(px + 16, ry, panelW - 32, 54, 10, 10);
+                g.setColor(selected ? new Color(244, 153, 75) : new Color(70, 96, 110, 160));
+                g.drawRoundRect(px + 16, ry, panelW - 32, 54, 10, 10);
+                g.setFont(new Font("SansSerif", Font.BOLD, 14));
+                g.setColor(new Color(236, 241, 238));
+                g.drawString(names[i], px + 34, ry + 22);
+                if (i < 2) {
+                    float v = i == 0 ? Settings.music : Settings.sfx;
+                    int bx = px + 34, by = ry + 32, bw = panelW - 34 * 2 - 70;
+                    g.setColor(new Color(10, 20, 28));
+                    g.fillRoundRect(bx, by, bw, 10, 6, 6);
+                    g.setColor(selected ? new Color(244, 153, 75) : new Color(132, 207, 228));
+                    g.fillRoundRect(bx, by, Math.max(6, Math.round(bw * v)), 10, 6, 6);
+                    g.setColor(new Color(236, 241, 238));
+                    g.fillOval(bx + Math.round(bw * v) - 6, by - 3, 16, 16);
+                    g.setFont(new Font("SansSerif", Font.BOLD, 14));
+                    g.drawString(Math.round(v * 100) + "%", px + panelW - 34 - 50, by + 10);
+                } else if (i == 2) {
+                    g.setFont(new Font("SansSerif", Font.BOLD, 13));
+                    g.setColor(soundOn ? new Color(132, 214, 165) : new Color(240, 140, 115));
+                    g.drawString(soundOn ? "SOUND ON  (M)" : "MUTED  (M)", px + 34, ry + 42);
+                } else {
+                    g.setFont(new Font("SansSerif", Font.PLAIN, 11));
+                    g.setColor(new Color(151, 177, 188));
+                    g.drawString("Back to the pause menu (ESC).", px + 34, ry + 42);
+                }
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setColor(new Color(244, 183, 127));
+            g.drawString("W / S  SELECT     A / D  ADJUST     E / ENTER  CONFIRM     ESC  BACK", px + 26, py + panelH - 18);
+        }
+
         // ---------- PAUSE MENU: drawing ----------
         private void renderPauseMenu(Graphics2D g) {
             g.setColor(new Color(0, 0, 0, 165));
             g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            if (pauseSettingsOpen) {
+                renderPauseSettings(g);
+                return;
+            }
             int rows = PAUSE_ITEMS.length, rowH = 54;
             int panelW = 540, panelH = 96 + rows * rowH + 104;
             int px = (WORLD_WIDTH - panelW) / 2, py = (WORLD_HEIGHT - panelH) / 2;
@@ -6785,6 +7594,13 @@ public class Program {
             water = 120;
             medicine = 60;
             materials = 40;
+            masks = 4;
+            isolationWard.clear();
+            history.clear();
+            samples.clear();
+            historyLastDay = 0;
+            infectionsToday = infectionsTotal = 0;
+            endReportOpen = false;
             secondsRemaining = DAY_DURATION_SECONDS;
             lastTickTime = now;
             lastAutosaveMillis = now;
@@ -6924,9 +7740,24 @@ public class Program {
                 }
                 if (hireVehicleActive && !hireDelivered) put(pr, "hirePending", hiredRoleName);   // paid for, not yet arrived
 
+                put(pr, "masks", masks);
+                put(pr, "infectionsToday", infectionsToday);
+                put(pr, "infectionsTotal", infectionsTotal);
+                put(pr, "historyLastDay", historyLastDay);
+                StringBuilder hb = new StringBuilder();
+                for (int[] h : history) { if (hb.length() > 0) hb.append(';'); for (int hi = 0; hi < h.length; hi++) hb.append(hi > 0 ? "," : "").append(h[hi]); }
+                put(pr, "history", hb.toString());
+                StringBuilder sb2 = new StringBuilder();
+                int skip = Math.max(1, samples.size() / 500);
+                for (int si = 0; si < samples.size(); si += skip) { int[] h = samples.get(si); if (sb2.length() > 0) sb2.append(';'); for (int hi = 0; hi < h.length; hi++) sb2.append(hi > 0 ? "," : "").append(h[hi]); }
+                put(pr, "samples", sb2.toString());
                 int n = 0;
-                for (PatientData pd : patients) {
+                List<PatientData> savedPatients = new ArrayList<>(patients);
+                savedPatients.addAll(isolationWard);
+                for (PatientData pd : savedPatients) {
                     String k = "patient." + n + ".";
+                    put(pr, k + "iso", isolationWard.contains(pd));
+                    put(pr, k + "friend", pd.friendId);
                     put(pr, k + "id", pd.id);
                     put(pr, k + "x", pd.posX);
                     put(pr, k + "y", pd.currentY);
@@ -7056,6 +7887,19 @@ public class Program {
                 }
 
                 patients.clear();
+                isolationWard.clear();
+                masks = getI(pr, "masks", 4);
+                infectionsToday = getI(pr, "infectionsToday", 0);
+                infectionsTotal = getI(pr, "infectionsTotal", 0);
+                historyLastDay = getI(pr, "historyLastDay", 0);
+                history.clear();
+                samples.clear();
+                for (String row : pr.getProperty("history", "").split(";")) {
+                    try { String[] c = row.split(","); if (c.length < 9) continue; int[] h = new int[c.length]; for (int ci = 0; ci < c.length; ci++) h[ci] = Integer.parseInt(c[ci].trim()); history.add(h); } catch (Exception ignored) { }
+                }
+                for (String row : pr.getProperty("samples", "").split(";")) {
+                    try { String[] c = row.split(","); if (c.length < 6) continue; int[] h = new int[c.length]; for (int ci = 0; ci < c.length; ci++) h[ci] = Integer.parseInt(c[ci].trim()); samples.add(h); } catch (Exception ignored) { }
+                }
                 int count = getI(pr, "patientCount", 0);
                 for (int i = 0; i < count; i++) {
                     String k = "patient." + i + ".";
@@ -7081,7 +7925,9 @@ public class Program {
                     pd.waitingFor = pr.getProperty(k + "waiting", "");
                     pd.chatCount = getI(pr, k + "chats", 0);
                     pd.ward = getI(pr, k + "ward", 0);
-                    patients.add(pd);
+                    pd.friendId = getI(pr, k + "friend", -1);
+                    if (getB(pr, k + "iso", false)) { pd.isoSince = System.currentTimeMillis(); isolationWard.add(pd); }
+                    else patients.add(pd);
                     ensurePatientTraits(pd);                 // fills a missing name / likes, rolls restlessness
                     if (pr.getProperty(k + "restless") != null) pd.restless = getB(pr, k + "restless", pd.restless);
                 }
@@ -7315,7 +8161,7 @@ public class Program {
             g.drawLine(panelX + 18, panelY + 57, panelX + panelWidth - 18, panelY + 57);
             String[] metricLabels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
             String[] metricValues = {
-                    endlessMode ? String.format("%02d  ∞", day) : String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size()),
+                    endlessMode ? String.format("%02d  ∞", day) : String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size() + isolationWard.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)
             };
@@ -7366,7 +8212,7 @@ public class Program {
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(151, 177, 188));
             g.drawString("PLAY", 39, playY + 19);
-            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL DOC · 5 RECALL · H HIRE · BKSP PAUSE · M MUTE";
+            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 DOC · 5 RECALL · H HIRE · I ISOLATE · K MASKS · BKSP PAUSE";
             drawFittedString(g, controlSummary, 72, playY + 19, 380,
                     new Font("SansSerif", Font.PLAIN, 9));
             String displayMode = Game.config().graphics().getDisplayMode() == DisplayMode.FULLSCREEN
@@ -7393,7 +8239,7 @@ public class Program {
             drawFittedString(g, location, panelX + panelWidth - 360, panelY + 24, 340,
                     new Font("SansSerif", Font.BOLD, 11));
             String[] labels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
-            String[] values = {endlessMode ? String.format("%02d ∞", day) : String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size()),
+            String[] values = {endlessMode ? String.format("%02d ∞", day) : String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size() + isolationWard.size()),
                     String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
                     String.format("%,d", score), String.format("%,d", currencyPoints)};
             Color[] colors = {new Color(244, 174, 103), new Color(213, 231, 235),
@@ -7531,6 +8377,7 @@ public class Program {
                 x = Math.round(bed[0] - PLAYER_WIDTH / 2f);
                 y = Math.round(bed[1] - 6f);
             }
+            if (patient != null) drawContagionAura(g, patient, x, y);
             if (lying) {
                 drawLyingFrame(g, frame, x, y, patient);
             } else if (frame != null) {
@@ -7541,6 +8388,7 @@ public class Program {
                 Color badgeColor = need.equals("HEALTHY") ? Color.ORANGE : Color.RED;
                 renderCharacterBadge(g, x, y, badgeColor, label, "PAT");
             }
+            if (patient != null && !lying) drawMask(g, patient, x, y);
             g.setColor(new Color(9, 16, 24, 220));
             int barY = lying ? y - 14 : y - 40;
             g.fillRoundRect(x - 5, barY, 36, 6, 5, 5);

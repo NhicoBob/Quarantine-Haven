@@ -49,16 +49,31 @@ public class MyGameScreen extends GameScreen {
 
     private enum Overlay { NONE, SETTINGS, CREDITS, CONFIRM_NEW }
     private final Rectangle confirmYes = new Rectangle(), confirmNo = new Rectangle();
+    // settings overlay: slider tracks (0 music, 1 effects), the mute box and the close button
+    private final Rectangle[] sliderTrack = {new Rectangle(), new Rectangle()};
+    private final Rectangle muteBox = new Rectangle(), closeBtn = new Rectangle(), settingsBox = new Rectangle();
+    private int dragSlider = -1;
+    private int setRow = 0;
 
     public MyGameScreen() {
         super("HOME-SCREEN");
         Input.mouse().onClicked(this::handleClick);
         Input.mouse().onMoved(this::handleMouseMove);
+        Input.mouse().onPressed(this::handlePress);
+        Input.mouse().onDragged(this::handleDrag);
+        Input.mouse().onReleased(e -> endDrag());
+        for (int code : new int[]{KeyEvent.VK_UP, KeyEvent.VK_W}) Input.keyboard().onKeyPressed(code, e -> { if (overlay == Overlay.SETTINGS) setRow = (setRow + 2) % 3; });
+        for (int code : new int[]{KeyEvent.VK_DOWN, KeyEvent.VK_S}) Input.keyboard().onKeyPressed(code, e -> { if (overlay == Overlay.SETTINGS) setRow = (setRow + 1) % 3; });
+        for (int code : new int[]{KeyEvent.VK_LEFT, KeyEvent.VK_A}) Input.keyboard().onKeyPressed(code, e -> nudge(-1));
+        for (int code : new int[]{KeyEvent.VK_RIGHT, KeyEvent.VK_D}) Input.keyboard().onKeyPressed(code, e -> nudge(1));
         Input.keyboard().onKeyPressed(KeyEvent.VK_ESCAPE, event -> {
-            if (overlay != Overlay.NONE) overlay = Overlay.NONE;
+            if (overlay != Overlay.NONE) { endDrag(); overlay = Overlay.NONE; }
             else Game.exit();
         });
-        Input.keyboard().onKeyPressed(KeyEvent.VK_ENTER, event -> { if (overlay == Overlay.CONFIRM_NEW) beginNewGame(); });
+        Input.keyboard().onKeyPressed(KeyEvent.VK_ENTER, event -> {
+            if (overlay == Overlay.CONFIRM_NEW) beginNewGame();
+            else if (overlay == Overlay.SETTINGS) { if (setRow == 2) toggleMute(); else { endDrag(); overlay = Overlay.NONE; } }
+        });
         Input.keyboard().onKeyPressed(KeyEvent.VK_Y, event -> { if (overlay == Overlay.CONFIRM_NEW) beginNewGame(); });
         Input.keyboard().onKeyPressed(KeyEvent.VK_N, event -> { if (overlay == Overlay.CONFIRM_NEW) overlay = Overlay.NONE; });
     }
@@ -69,12 +84,67 @@ public class MyGameScreen extends GameScreen {
         super.prepare();
         shownAtNanos = System.nanoTime();
         Music.setDucked(false);
+        Music.setMuted(Settings.muted);
         Music.play("menu");
+        Music.refreshVolume();
         pressedButton = -1;
         hoveredButton = -1;
     }
 
+    private void toggleMute() {
+        Settings.muted = !Settings.muted;
+        Music.setMuted(Settings.muted);
+        Settings.save();
+    }
+
+    /** Arrow keys / A, D change the selected slider in 5% steps. */
+    private void nudge(int dir) {
+        if (overlay != Overlay.SETTINGS) return;
+        if (setRow == 0) { Settings.music = Settings.clamp(Settings.music + dir * 0.05f); Music.refreshVolume(); Settings.save(); }
+        else if (setRow == 1) { Settings.sfx = Settings.clamp(Settings.sfx + dir * 0.05f); Settings.save(); Settings.beep(); }
+        else toggleMute();
+    }
+
+    private void setSliderFromMouse(int i, int mouseX) {
+        Rectangle t = sliderTrack[i];
+        if (t.width <= 0) return;
+        float v = Settings.clamp((mouseX - t.x) / (float) t.width);
+        if (i == 0) { Settings.music = v; Music.refreshVolume(); }
+        else Settings.sfx = v;
+    }
+
+    private void handlePress(MouseEvent event) {
+        if (overlay != Overlay.SETTINGS) return;
+        for (int i = 0; i < 2; i++) {
+            Rectangle hit = new Rectangle(sliderTrack[i]);
+            hit.grow(12, 14);
+            if (hit.contains(event.getX(), event.getY())) {
+                dragSlider = i;
+                setRow = i;
+                setSliderFromMouse(i, event.getX());
+                return;
+            }
+        }
+    }
+
+    private void handleDrag(MouseEvent event) {
+        if (overlay == Overlay.SETTINGS && dragSlider >= 0) setSliderFromMouse(dragSlider, event.getX());
+    }
+
+    private void endDrag() {
+        if (dragSlider < 0) return;
+        if (dragSlider == 1) Settings.beep();            // let them hear the new effects level
+        dragSlider = -1;
+        Settings.save();
+    }
+
     private void handleClick(MouseEvent event) {
+        if (overlay == Overlay.SETTINGS) {
+            int mx = event.getX(), my = event.getY();
+            if (muteBox.contains(mx, my)) toggleMute();
+            else if (closeBtn.contains(mx, my) || !settingsBox.contains(mx, my)) { endDrag(); overlay = Overlay.NONE; }
+            return;
+        }
         if (overlay == Overlay.CONFIRM_NEW) {
             if (confirmYes.contains(event.getX(), event.getY())) beginNewGame();
             else if (confirmNo.contains(event.getX(), event.getY())) overlay = Overlay.NONE;
@@ -450,11 +520,25 @@ public class MyGameScreen extends GameScreen {
         g.drawString(toastMessage, textX, y + 36);
     }
 
+    /** One credits block: a small orange heading and the names under it. Returns the next free y. */
+    private int creditSection(Graphics2D g, int x, int y, String heading, String[] lines) {
+        g.setFont(new Font("SansSerif", Font.BOLD, 13));
+        g.setColor(ORANGE);
+        g.drawString(heading, x, y);
+        g.setFont(new Font("SansSerif", Font.PLAIN, 16));
+        g.setColor(new Color(231, 226, 216));
+        for (String line : lines) {
+            y += 23;
+            g.drawString(line, x + 8, y);
+        }
+        return y;
+    }
+
     private void drawOverlay(Graphics2D g, int width, int height) {
         g.setColor(new Color(15, 18, 30, 178));
         g.fillRect(0, 0, width, height);
         int boxW = Math.min(620, width - 48);
-        int boxH = 290;
+        int boxH = overlay == Overlay.SETTINGS ? 400 : overlay == Overlay.CREDITS ? 470 : 290;
         int x = (width - boxW) / 2;
         int y = (height - boxH) / 2;
         g.setColor(new Color(28, 32, 50));
@@ -476,16 +560,69 @@ public class MyGameScreen extends GameScreen {
         g.setColor(new Color(231, 226, 216));
         switch (overlay) {
             case SETTINGS -> {
-                g.drawString("Audio settings will be available soon.", x + 38, y + 126);
-                g.drawString("Use the mouse to navigate the menu.", x + 38, y + 160);
+                settingsBox.setBounds(x, y, boxW, boxH);
+                String[] names = {"Music", "Sound effects"};
+                for (int i = 0; i < 2; i++) {
+                    int ry = y + 96 + i * 82;
+                    boolean sel = setRow == i;
+                    float v = i == 0 ? Settings.music : Settings.sfx;
+                    g.setFont(new Font("SansSerif", Font.BOLD, 18));
+                    g.setColor(sel ? ORANGE : CREAM);
+                    g.drawString(names[i], x + 38, ry + 18);
+                    g.drawString(Math.round(v * 100) + "%", x + boxW - 38 - 48, ry + 18);
+                    sliderTrack[i].setBounds(x + 38, ry + 34, boxW - 76, 12);
+                    Rectangle t = sliderTrack[i];
+                    g.setColor(new Color(20, 24, 40));
+                    g.fillRoundRect(t.x, t.y, t.width, t.height, 12, 12);
+                    g.setColor(sel ? ORANGE : new Color(132, 207, 228));
+                    g.fillRoundRect(t.x, t.y, Math.max(8, Math.round(t.width * v)), t.height, 12, 12);
+                    g.setColor(CREAM);
+                    g.fillOval(t.x + Math.round(t.width * v) - 9, t.y - 4, 20, 20);
+                }
+                int my = y + 96 + 2 * 82 - 8;
+                muteBox.setBounds(x + 38, my, boxW - 76, 40);
+                g.setColor(setRow == 2 ? new Color(60, 66, 96) : new Color(34, 38, 58));
+                g.fillRoundRect(muteBox.x, muteBox.y, muteBox.width, muteBox.height, 10, 10);
+                g.setColor(setRow == 2 ? ORANGE : new Color(110, 118, 150));
+                g.drawRoundRect(muteBox.x, muteBox.y, muteBox.width - 1, muteBox.height - 1, 10, 10);
+                g.setFont(new Font("SansSerif", Font.BOLD, 16));
+                g.setColor(Settings.muted ? new Color(240, 140, 115) : new Color(132, 214, 165));
+                g.drawString(Settings.muted ? "ALL SOUND: MUTED  (click to unmute)" : "ALL SOUND: ON  (click to mute)", muteBox.x + 16, muteBox.y + 26);
+                closeBtn.setBounds(x + boxW - 38 - 120, y + boxH - 66, 120, 38);
+                g.setColor(new Color(196, 44, 56));
+                g.fillRoundRect(closeBtn.x, closeBtn.y, closeBtn.width, closeBtn.height, 10, 10);
+                g.setColor(Color.WHITE);
+                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 16));
+                g.drawString("CLOSE", closeBtn.x + 34, closeBtn.y + 25);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+                g.setColor(new Color(255, 194, 132));
+                g.drawString("Drag the sliders, or W/S to pick and A/D to adjust.", x + 38, y + boxH - 42);
+                g.drawString("Saved automatically.  ESC to close.", x + 38, y + boxH - 24);
+                return;
             }
             case CONFIRM_NEW -> {
                 g.drawString("You already have a game in progress.", x + 38, y + 118);
                 g.drawString("Starting over erases your saved progress.", x + 38, y + 148);
             }
             case CREDITS -> {
-                g.drawString("Quarantine Haven", x + 38, y + 126);
-                g.drawString("A survival management game.", x + 38, y + 160);
+                int cy = y + 104;
+                g.setFont(new Font("SansSerif", Font.PLAIN, 17));
+                g.setColor(new Color(231, 226, 216));
+                g.drawString("Quarantine Haven  -  a survival management game", x + 38, cy);
+                cy += 26;
+                g.setColor(CREAM);
+                g.drawString("Made by team ", x + 38, cy);
+                int tw = g.getFontMetrics().stringWidth("Made by team ");
+                g.setColor(ORANGE);
+                g.setFont(new Font("SansSerif", Font.BOLD, 17));
+                g.drawString("USC Wanted List", x + 38 + tw, cy);
+                cy += 38;
+                cy = creditSection(g, x + 38, cy, "BACKGROUND ART", new String[]{"Bob", "Crunchee", "Veronika Olynik", "Gemini"});
+                cy += 34;
+                creditSection(g, x + 38, cy, "MUSIC & SOUND", new String[]{
+                        "\"In Dreams\"  (sb_indreams, chosic.com)",
+                        "\"Explorer (No Melody 2)\"  by Audiofire",
+                        "\"Thunder\"  Unison - Action Dramatic Epic Music (chosic.com)"});
             }
             default -> { }
         }
