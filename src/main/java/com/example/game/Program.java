@@ -69,7 +69,7 @@ public class Program {
     public static class ShelterScreen extends GameScreen {
         private int day = 1;
         private int score = 300;
-        private int currencyPoints = 500;
+        private int currencyPoints = 350;
         private int power = 98;
         private int waste = 22;
         private int stackedTrashCount = 0;
@@ -251,22 +251,23 @@ public class Program {
         // ---------- TUTORIAL (first day) ----------
         private static final String[] TUTORIAL_TITLES = {
                 "MOVE AROUND", "ENTER A WARD", "LEAVE THE WARD", "SICK PATIENT", "SUPPLIES",
-                "CLEAN UP", "RECALL PATIENTS", "HIRING STAFF", "STORAGE ROOM", "YOU'RE READY"};
+                "CLEAN UP", "RECALL PATIENTS", "HIRING STAFF", "STORAGE ROOM",
+                "DAILY GOALS", "DAWN DECISIONS", "THE GATE", "ACTIVITIES", "YOU'RE READY"};
         private static final String[] TUTORIAL_TEXT = {
-                "Welcome, Overseer! Keep your patients alive. After 5 days of quarantine they get to go home. "
-                        + "GOAL: survive 20 days or send 30 people home - lose 5 residents and the shelter is closed. Walk around with W A S D.",
-                "Walk up to the door of the 1st or 2nd building and press E to go inside.",
-                "Inside, the UP stairs are on the left and the DOWN stairs on the right (press E on them). "
-                        + "Walk to the exit at the bottom of the ground floor and press E to go back outside.",
-                "Uh-oh, a patient fell sick! Doctors head over by themselves. Press 4 to call a doctor to wherever you stand - she checks on anyone needing care near you and any critical patient. Press 4 again to send her back.",
-                "Patients get hungry, thirsty or sick. Press 1 to hand out rations or 2 for medicine. "
-                        + "The supply truck unloads into the STORAGE ROOM (3rd building) - take stock out there (A at the terminal) to refill the supply line you use every day.",
-                "Waste piles up. Press 3 to send a guard to building 3: he collects the trash inside and carries it out (costs 10 materials).",
-                "Press 5 to call every patient back to their own room.",
-                "Press H to open the hire menu. Pick a Doctor or a Guard, or press ESC to close it.",
-                "The 3rd building is the storage room. Walk to its door and press E to manage your stock.",
-                "Trucks arrive at dawn with supplies and new patients (more of them as the days go on). Patients that survive 5 days walk out "
-                        + "the gate. Press - to skip to night. Good luck, Overseer!"};
+                "Welcome, Overseer! Keep residents alive for 5 days and they go home. Survive 20 days or send 30 home to win - lose 5 and it is over. Move with W A S D.",
+                "Walk to the door of building 1 or 2 and press E.",
+                "Stairs: UP on the left, DOWN on the right (E). Use the EXIT at the bottom of the ground floor to go back out.",
+                "A patient fell sick! Doctors go by themselves. Press 4 to call one to where you stand, press 4 again to send her back.",
+                "Press 1 for rations, 2 for medicine. Trucks fill the STORAGE ROOM - carry stock to the supply line (A at the terminal).",
+                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands by the small building (E), then press F on puddles and leaves.",
+                "Press 5 to call every patient back to their room.",
+                "Press H to hire a Doctor or Guard. It costs credits, and credits are tight! ESC closes the menu.",
+                "Building 3 is the storage room. Walk to its door and press E.",
+                "The card at the top left lists today's goals. Finish them for bonus credits and score. A summary shows up every dawn.",
+                "From day 4, dawn can bring a hard choice: late truck, outbreak, storm, VIP... Pick with W / S then E (or 1-3). Every option costs something.",
+                "Residents who finish quarantine wait at the gate for a taxi, then go home. New residents arrive every dawn, a few more each day.",
+                "Residents chat, play chess, cards and basketball. Press E next to someone to talk. M mutes the sound, Backspace pauses.",
+                "Trucks bring supplies at dawn. Press - to skip to night. Good luck, Overseer!"};
         private boolean tutorialActive = true;
         private int tutorialStep = 0;
         private long tutorialStepStartMillis = System.currentTimeMillis();
@@ -1425,6 +1426,7 @@ public class Program {
                 "Patrols the grounds and hauls trash away."};
         private static final Color[] HIRE_COLORS = {new Color(109, 198, 146), new Color(120, 160, 230)};
         private boolean hirePanelOpen = false;
+        private boolean hKeyHeld = false;
         private int hirePanelRow = 0;
         private long hirePanelLastKeyMillis = 0L;
 
@@ -1495,6 +1497,8 @@ public class Program {
         private static class DoctorData extends NavActor {
             float targetX, targetY;
             int state = 0;
+            boolean entering = false;     // a new hire walking in through the gate
+            boolean sendInside = false;   // ...and then straight into the ward
             int facing = FACE_DOWN;
             long lastMoveNanos = 0L;
             long walkStartNanos = 0L;
@@ -1591,6 +1595,7 @@ public class Program {
         private static class GuardData extends NavActor {
             float targetX, targetY;
             int taskState = 0;
+            boolean entering = false;     // a new hire walking in through the gate
             int facing = FACE_DOWN;
             double flashlightAngle;       // direction the guard's night-time flashlight points (radians)
             long lastMoveNanos = 0L;
@@ -1866,8 +1871,8 @@ public class Program {
                     trimTransparent(loadImage("/road_car_white_suv.png")),
                     flipHorizontally(trimTransparent(loadImage("/road_car_blue.png"))),
                     trimTransparent(loadImage("/road_car_red.png")),
-                    trimTransparent(loadImage("/road_car_silver.png")),
-                    flipHorizontally(trimTransparent(loadImage("/road_car_green_van.png")))
+                    trimTransparent(loadImage("/road_car_green_van.png")),
+                    flipHorizontally(trimTransparent(loadImage("/road_car_silver.png")))
             };
             nextRoadTrafficSpawn = System.currentTimeMillis() + 300 + roadTrafficRandom.nextInt(900);
 
@@ -1962,7 +1967,9 @@ public class Program {
             bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) callDoctorToOverseer(); });
             bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
             bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
-            bindKey(KeyEvent.VK_H, e -> toggleHirePanel());
+            // H toggles the hire panel once per physical press: OS key-repeat fires onKeyPressed over and over while held, which made the panel flicker.
+            bindKey(KeyEvent.VK_H, e -> { if (!hKeyHeld) { hKeyHeld = true; toggleHirePanel(); } });
+            Input.keyboard().onKeyReleased(KeyEvent.VK_H, e -> hKeyHeld = false);
             bindKey(KeyEvent.VK_T, e -> skipTutorial());
             bindKey(KeyEvent.VK_MINUS, e -> { if (!hirePanelOpen && !storagePanelOpen) skipDaylight(); });
             Input.keyboard().onKeyPressed(KeyEvent.VK_F11, e -> {
@@ -2438,7 +2445,7 @@ public class Program {
                 if (n > 0) {
                     dayMopped += n;
                     checkDailyGoals();
-                    score += 8 * n;
+                    score += 5 * n;
                     currentEvent = "Mopped up " + n + " puddle" + (n == 1 ? "" : "s") + "!  +" + (8 * n);
                 } else {
                     currentEvent = "Nothing to mop here - walk up to a puddle first.";
@@ -2455,7 +2462,7 @@ public class Program {
                 if (n > 0) {
                     daySwept += n;
                     checkDailyGoals();
-                    score += 3 * leaves;
+                    score += 2 * leaves;
                     currentEvent = "Swept up " + leaves + " leaves!  +" + (3 * leaves);
                 } else {
                     currentEvent = "Nothing to sweep here - walk up to a leaf pile first.";
@@ -2597,7 +2604,6 @@ public class Program {
                     drawToolShape(t, i + 1);
                     t.dispose();
                 }
-                drawEntityLabel(g, TOOL_NAMES[i + 1], x, y + 16, new Color(225, 238, 245));
             }
         }
 
@@ -3229,7 +3235,7 @@ public class Program {
                 if (food >= 8 && water >= 8) {
                     food -= 8;
                     water -= 8;
-                    score += 25;
+                    score += 15;
                     currentEvent = "Rations distributed!";
                 } else {
                     currentEvent = "Action Failed: Low reserves.";
@@ -3237,7 +3243,7 @@ public class Program {
             } else if (taskType == 2) {
                 if (medicine >= 6) {
                     medicine -= 6;
-                    score += 30;
+                    score += 18;
                     currentEvent = "Medical treatments applied!";
                 } else {
                     currentEvent = "Action Failed: No medicine left.";
@@ -3260,7 +3266,7 @@ public class Program {
                     }
                     materials -= 5;
                     waste = Math.max(0, waste - 15);
-                    score += 20;
+                    score += 12;
                     nearestGuard.taskState = 2;
                     resetNav(nearestGuard.nav);
                     currentEvent = "Guard sent to the storage building to collect the trash!";
@@ -3409,8 +3415,9 @@ public class Program {
                 }
                 if (car.pickup && car.pickupState == 1 && nowMillis - car.waitSince > 25_000L) car.pickupState = 2;   // nobody came: drive on
 
-                if (car.hire && !hireDelivered && car.x + car.width / 2f >= HIRE_DROP_OFF_X) {
-                    deliverHire();
+                if (car.hire && car.pickup && car.pickupState == 1) {          // parked at the gate: the new hire steps out and walks in
+                    if (!hireDelivered) deliverHire();
+                    if (hireStaffClear()) car.pickupState = 2;   // then the van drives on
                 }
                 if (car.x < 0 || car.x + car.width > WORLD_WIDTH) {
                     roadTraffic.remove(i);
@@ -3480,6 +3487,8 @@ public class Program {
             lastGateNanos = now;
             boolean want = false;
             for (PatientData p : patients) if (p.arriving || p.exiting) { want = true; break; }
+            if (!want) for (DoctorData d : doctors) if (d.entering) { want = true; break; }
+            if (!want) for (GuardData gd : guards) if (gd.entering) { want = true; break; }
             if (!want) for (RoadTrafficCar c : roadTraffic) if (c.pickup && c.pickupState == 1) { want = true; break; }
             if (!want) {                                  // someone is waiting at the gate and the wait is over (taxi there, or gave up waiting)
                 long nowMs = System.currentTimeMillis();
@@ -3512,9 +3521,13 @@ public class Program {
                     return;                                           // not clear yet, try again next tick
                 }
             }
+            for (RoadTrafficCar r : roadTraffic) if (r.pickup && r.pickupState < 2) return;     // a taxi is at the gate: wait for it
             RoadTrafficCar van = new RoadTrafficCar();
             van.x = 0;
             van.width = carWidth;
+            van.pickup = true;                                        // parks at the gate like the patients' taxi
+            van.pickupState = 0;
+            van.stopX = GATE_MOUTH_X + PLAYER_WIDTH / 2f - carWidth / 2f;
             van.laneY = ROAD_LANE_UPPER_Y;
             van.movingRight = true;
             van.sprite = sprite;
@@ -3527,21 +3540,49 @@ public class Program {
             currentEvent = "Recruitment van is on the road, heading for the gate...";
         }
 
+        private DoctorData hireDoc;
+        private GuardData hireGuard;
+
+        private boolean hireStaffClear() {                 // the new hire has walked away from the van door
+            if (hireDoc != null && hireDoc.entering && hireDoc.currentY > 556f) return false;
+            return hireGuard == null || !hireGuard.entering || hireGuard.currentY <= 556f;
+        }
         private void deliverHire() {
             if (hireDelivered) return;
             hireDelivered = true;
+            float doorX = hireCar != null ? hireCar.x + hireCar.width / 2f - PLAYER_WIDTH / 2f : GATE_MOUTH_X;
             if (hiredRoleName.equals("Doctor")) {
-                DoctorData newDoc = new DoctorData(580, 480, true, 1);
+                DoctorData newDoc = new DoctorData(doorX, GATE_OUTSIDE_Y - 4f, false, 1);
                 int inWard0 = 0, inWard1 = 0;
                 for (DoctorData od : doctors) { if (od.ward == 1) inWard1++; else inWard0++; }
                 newDoc.ward = inWard1 < inWard0 ? 1 : 0;      // new hires go to the ward with fewer doctors
+                newDoc.entering = true;
+                newDoc.sendInside = true;
+                newDoc.facing = FACE_UP;
                 doctors.add(newDoc);
+                hireDoc = newDoc;
+                hireGuard = null;
             } else {
-                GuardData newGuard = new GuardData(600, 440);
+                GuardData newGuard = new GuardData(doorX, GATE_OUTSIDE_Y - 4f);
                 newGuard.flashlightAngle = Math.PI / 2;
+                newGuard.entering = true;
+                newGuard.facing = FACE_UP;
                 guards.add(newGuard);
+                hireGuard = newGuard;
+                hireDoc = null;
             }
-            currentEvent = "New " + hiredRoleName + " arrived and entered facility through door!";
+            currentEvent = "New " + hiredRoleName + " arrived at the gate and is heading in!";
+        }
+
+        /** Hired staff wait for the gate to open, then walk in. Returns true while they are still on the way. */
+        private boolean walkInThroughGate(NavActor a) {
+            if (a.currentY > 574f && gateOpen < 0.85f) return true;
+            a.currentY -= GATE_WALK_SPEED;
+            if (a.currentY <= GATE_MOUTH_Y) {
+                a.currentY = GATE_MOUTH_Y;
+                return false;
+            }
+            return true;
         }
 
         private boolean spawnRoadTrafficCar() {
@@ -3987,6 +4028,14 @@ public class Program {
 
         private void updateGuard(GuardData g) {
             if (g == talkTarget) return;
+            if (g.entering) {
+                g.entering = walkInThroughGate(g);
+                g.facing = FACE_UP;
+                long nn = System.nanoTime();
+                if (nn - g.lastMoveNanos > GUARD_WALK_HOLD_NANOS) g.walkStartNanos = nn;
+                g.lastMoveNanos = nn;
+                return;
+            }
             if (g.inStorage) {   // out of sight inside building 3
                 if (System.currentTimeMillis() - g.storageStartMillis >= STORAGE_COLLECT_MILLIS) {
                     g.inStorage = false;
@@ -4431,7 +4480,6 @@ public class Program {
                 String line = lines[(int) ((slot / 2 + p.id) % lines.length)];
                 int top = Math.max(indoors ? 104 : (p.playKind == 4 ? 134 : 205), (int) speaker.currentY - 66);
                 drawSpeechBubble(g, line, (int) speaker.posX + PLAYER_WIDTH / 2, top);
-                drawEntityLabel(g, GAME_NAMES[p.playKind].toUpperCase(), (int) Math.round(mx), (int) fy + 14, new Color(255, 232, 170));
             }
         }
 
@@ -4553,15 +4601,15 @@ public class Program {
                         dischargedCount++;
                         addPop(p, "HOME!", new Color(245, 200, 112));
                         playSound("cheer");
-                        score += 75;
+                        score += 50;
                         if (p.vip) {
                             currencyPoints += 400;
                             score += 200;
                             addNotice(nameOf(p) + " is home safe and rewards the shelter: +400 pts, +200 score!", new Color(245, 200, 112));
                         }
                         String msg = nameOf(p) + " completed " + QUARANTINE_DAYS + " days of quarantine and has left the facility!";
-                        currentEvent = msg + " (+75)";
-                        addNotice(msg + "  +75", new Color(132, 214, 165));
+                        currentEvent = msg + " (+50)";
+                        addNotice(msg + "  +50", new Color(132, 214, 165));
                         if (p.farewell != null && !p.farewell.isEmpty()) addNotice(nameOf(p) + ": \"" + p.farewell + "\"", new Color(160, 235, 180));
                     }
                 } else {
@@ -4838,6 +4886,14 @@ public class Program {
 
         private void updateDoctor(DoctorData d) {
             if (d == talkTarget) return;
+            if (d.entering) {
+                d.entering = walkInThroughGate(d);
+                d.facing = FACE_UP;
+                long nn = System.nanoTime();
+                if (nn - d.lastMoveNanos > DOCTOR_WALK_HOLD_NANOS) d.walkStartNanos = nn;
+                d.lastMoveNanos = nn;
+                return;
+            }
             float startX = d.posX, startY = d.currentY;
             boolean startInside = d.isInside;
             int startFloor = d.floor;
@@ -4951,7 +5007,7 @@ public class Program {
                     d.treatStartMillis = 0L;
                     d.targetX = d.posX;
                     d.targetY = d.currentY;
-                    score += wasIntensive ? 80 : 35;
+                    score += wasIntensive ? 45 : 20;
                     currentEvent = nameOf(d) + " treated " + nameOf(tp) + "! Supplies consumed & HP restored.";
                     if (wasIntensive) {
                         currentEvent = nameOf(tp) + " is stable again after intensive care from " + nameOf(d) + "!";
@@ -4959,6 +5015,13 @@ public class Program {
                     }
                 }
             } else {
+                if (d.sendInside) {                    // a new hire first walks into her ward
+                    if (d.isInside) d.sendInside = false;
+                    else {
+                        travelTo(d, true, 1, d.ward, 580f, 470f, 1.0f);
+                        return;
+                    }
+                }
                 if (nowMs - d.roamTimer > 6000) {
                     d.roamTimer = nowMs;
                     float[] spot = d.isInside ? randomSpot(d.rand, true, 180, 780, 280, 220)
@@ -5345,11 +5408,11 @@ public class Program {
                 DailyGoal g = new DailyGoal();
                 g.type = pool.get(i);
                 switch (g.type) {
-                    case 0: g.target = 3 + day / 3; g.text = "Treat " + g.target + " patients"; g.reward = 80; break;
-                    case 1: g.target = 1; g.text = "Lose nobody today"; g.reward = 120; break;
-                    case 2: g.target = 2 + day / 8; g.text = "Sweep " + g.target + " leaf piles"; g.reward = 60; break;
-                    case 3: g.target = 3; g.text = "Chat with " + g.target + " residents"; g.reward = 50; break;
-                    default: g.target = 2; g.text = "Mop " + g.target + " puddles"; g.reward = 70; break;
+                    case 0: g.target = 3 + day / 3; g.text = "Treat " + g.target + " patients"; g.reward = 45; break;
+                    case 1: g.target = 1; g.text = "Lose nobody today"; g.reward = 70; break;
+                    case 2: g.target = 2 + day / 8; g.text = "Sweep " + g.target + " leaf piles"; g.reward = 35; break;
+                    case 3: g.target = 3; g.text = "Chat with " + g.target + " residents"; g.reward = 30; break;
+                    default: g.target = 2; g.text = "Mop " + g.target + " puddles"; g.reward = 40; break;
                 }
                 dailyGoals.add(g);
             }
@@ -6081,15 +6144,15 @@ public class Program {
                 patients.add(newcomer);
             }
             if (stackedTrashCount > 0) {
-                score += stackedTrashCount * 50;
+                score += stackedTrashCount * 30;
                 stackedTrashCount = 0;
             }
             // the supply truck unloads into the STORAGE ROOM - move it to the supply line yourself (or switch on auto-restock)
             EventCard todaysEvent = rollDawnEvent();     // may hold back the truck (late-truck event) - see buildEvent
             if (!lateTruckPending) deliverSupplies(1.0f, "Supply truck");
-            currencyPoints += 250;
+            currencyPoints += 100;           // daily budget (was 250): credits are tight now
             waste = Math.min(100, waste + 10);
-            score += 150;
+            score += 70;
             currentEvent = "DAWN (Day " + day + "): " + arrivals + " new patients arrived at the gate"
                     + (discharged > 0 ? ", " + discharged + " finished quarantine and are leaving." : ".");
             addNotice("DAY " + day + ": " + arrivals + " new patients are arriving.", new Color(132, 207, 228));
@@ -6144,6 +6207,7 @@ public class Program {
             int screenHeight = WORLD_HEIGHT;
             if (isStorageRoom()) {
                 renderStorageRoom(g);
+                renderOldBuildingFlicker(g);
                 renderInteractionPrompt(g);
                 renderHud(g);
                 renderOverlays(g);
@@ -6184,9 +6248,11 @@ public class Program {
                 renderFloatTexts(g);
                 renderPatientGames(g, true);
                 renderOverseer(g, overseerX, overseerY);
+                renderOldBuildingFlicker(g);
             } else {
                 if (mapBgImage != null) {
                     g.drawImage(mapBgImage, 0, 0, screenWidth, screenHeight, null);
+                    renderTreeSway(g);
                 } else {
                     g.setColor(new Color(30, 35, 42));
                     g.fillRect(0, 0, screenWidth, screenHeight);
@@ -6235,6 +6301,79 @@ public class Program {
             renderHud(g);
             renderOverlays(g);
             if (hirePanelOpen) renderHirePanel(g);
+        }
+
+        /** The trees around the grounds (painted into the background) sway in the wind: thin slices of the picture are shifted sideways. */
+        private void renderTreeSway(Graphics2D g) {
+            if (mapBgImage == null) return;
+            double t = System.nanoTime() / 1_000_000_000.0;
+            double wind = 1.1 + 0.6 * Math.sin(t * 0.37) + 1.4 * rainIntensity + (stormDay ? 0.8 : 0.0);     // gusts, stronger in rain
+            swayArea(g, 0, 0, 72, 600, t, wind);
+            swayArea(g, 1166, 0, 1200, 600, t, wind);
+            swayArea(g, 1118, 0, 1166, 408, t, wind);
+            // the bushes along the wall and by the court rustle a little too
+            int[][] bushes = {{129, 562, 177, 594}, {271, 563, 319, 595}, {451, 562, 499, 594}, {918, 563, 966, 595}, {1081, 560, 1129, 592},
+                    {886, 236, 924, 270}, {1038, 236, 1076, 270}};
+            for (int i = 0; i < bushes.length; i++) swayArea(g, bushes[i][0], bushes[i][1], bushes[i][2], bushes[i][3], t + i * 0.9, wind * 0.7);
+            renderTreeLeaves(g, t, wind);
+        }
+
+        /** Leaves drift down from the trees all around the grounds (purely decorative). */
+        private void renderTreeLeaves(Graphics2D g, double t, double wind) {
+            Color[] palette = {new Color(112, 168, 78), new Color(150, 186, 84), new Color(214, 190, 80), new Color(220, 140, 56), new Color(176, 98, 50)};
+            int count = 46;
+            for (int i = 0; i < count; i++) {
+                double period = 6.5 + ((i * 37) % 50) / 10.0;
+                double shifted = t + i * 1.37;
+                long cycle = (long) Math.floor(shifted / period);
+                double ph = (shifted - cycle * period) / period;
+                java.util.Random r = new java.util.Random(cycle * 131L + i * 7919L);
+                int zone = i % 3;
+                double x0 = zone == 0 ? 4 + r.nextInt(62) : zone == 1 ? 1172 + r.nextInt(24) : 1122 + r.nextInt(38);
+                double y0 = 30 + r.nextInt(zone == 2 ? 330 : 520);
+                double fall = 80 + r.nextInt(70);
+                double x = x0 + Math.sin(ph * 9 + i) * 9 + ph * (zone == 0 ? 34 : -34 + (zone == 2 ? 10 : 0)) * (0.6 + wind * 0.25);
+                double y = y0 + ph * fall;
+                double a = ph < 0.1 ? ph / 0.1 : ph > 0.8 ? (1 - ph) / 0.2 : 1.0;
+                Color c = palette[r.nextInt(palette.length)];
+                g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), (int) Math.round(235 * a)));
+                boolean flip = ((int) (ph * 14 + i)) % 2 == 0;
+                if (flip) { g.fillRect((int) x, (int) y, 5, 3); g.setColor(new Color(0, 0, 0, 40)); g.fillRect((int) x + 1, (int) y + 1, 3, 1); } else { g.fillRect((int) x, (int) y, 3, 5); g.setColor(new Color(0, 0, 0, 40)); g.fillRect((int) x + 1, (int) y + 1, 1, 3); }
+            }
+        }
+
+        private void swayArea(Graphics2D g, int x0, int y0, int x1, int y1, double t, double amp) {
+            double kx = mapBgImage.getWidth() / (double) WORLD_WIDTH, ky = mapBgImage.getHeight() / (double) WORLD_HEIGHT;
+            java.awt.Shape oldClip = g.getClip();
+            g.setClip(x0, y0, x1 - x0, y1 - y0);
+            for (int y = y0; y < y1; y += 3) {
+                int dx = (int) Math.round(Math.sin(t * 1.7 + y * 0.03 + x0 * 0.013) * amp
+                        + Math.sin(t * 2.9 + y * 0.071) * amp * 0.35);
+                if (dx == 0) continue;
+                g.drawImage(mapBgImage, x0 + dx, y, x1 + dx, y + 3,
+                        (int) (x0 * kx), (int) (y * ky), (int) (x1 * kx), (int) ((y + 3) * ky), null);
+            }
+            g.setClip(oldClip);
+        }
+
+        /** Indoors: the lights hum and now and then stutter or cut out for a moment, like an old building. */
+        private void renderOldBuildingFlicker(Graphics2D g) {
+            long ms = System.currentTimeMillis();
+            float alpha = 0.03f + 0.012f * (float) Math.sin(ms / 140.0);               // a constant weak hum
+            long slot = ms / 4200L;                                                    // every ~4 s there may be a stutter (rarely)
+            java.util.Random r = new java.util.Random(slot * 7919L + currentFloor * 31L + currentWard() * 17L);
+            if (r.nextInt(100) < 18) {
+                long dt = ms - (slot * 4200L + r.nextInt(3000));
+                if (dt >= 0 && dt < 260) {
+                    int step = (int) (dt / 55);
+                    boolean out = (step * 7 + slot) % 3 == 0;
+                    alpha += out ? 0.26f : (step % 2 == 0 ? 0.06f : 0.14f);
+                }
+            }
+            if (alpha > 0.005f) {
+                g.setColor(new Color(4, 8, 14, Math.min(235, Math.round(alpha * 255))));
+                g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            }
         }
 
         private void renderOverlays(Graphics2D g) {
@@ -6411,13 +6550,14 @@ public class Program {
                 case 3: done = tutDoctorPressed || tutPatient == null || !patients.contains(tutPatient)
                         || tutPatient.need.equals("HEALTHY"); break;
                 case 4: done = tutTaskPressed[1] || tutTaskPressed[2]; break;
-                case 5: done = tutTaskPressed[3]; break;
+                case 5: done = tutTaskPressed[3] || overseerTool != TOOL_NONE; break;
                 case 6: done = tutRecallPressed; break;
                 case 7:
                     if (hirePanelOpen) tutHireSeen = true;
                     done = tutHireSeen && !hirePanelOpen;
                     break;
                 case 8: done = tutEnteredStorage; break;
+                case 9: case 10: case 11: case 12: done = now - tutorialStepStartMillis > 9000L; break;
                 default: done = now - tutorialStepStartMillis > 12000L; break;
             }
             if (done) advanceTutorial();
@@ -6637,7 +6777,7 @@ public class Program {
 
             day = 1;
             score = 300;
-            currencyPoints = 500;
+            currencyPoints = 350;
             power = 98;
             waste = 22;
             stackedTrashCount = 0;
