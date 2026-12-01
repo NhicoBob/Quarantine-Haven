@@ -257,9 +257,9 @@ public class Program {
                 "Welcome, Overseer! Keep residents alive for 5 days and they go home. Survive 20 days or send 30 home to win - lose 5 and it is over. Move with W A S D.",
                 "Walk to the door of building 1 or 2 and press E.",
                 "Stairs: UP on the left, DOWN on the right (E). Use the EXIT at the bottom of the ground floor to go back out.",
-                "A patient fell sick! Doctors go by themselves. Press 4 to call one to where you stand, press 4 again to send her back.",
+                "A patient fell sick! Doctors go by themselves. Press 4 then 1 to call one to where you stand (4, 1 again sends her back).",
                 "Press 1 for rations, 2 for medicine. Trucks fill the STORAGE ROOM - carry stock to the supply line (A at the terminal).",
-                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands by the small building (E), then press F on puddles and leaves.",
+                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands next to the trash yard (E), then press F on puddles and leaves.",
                 "Press 5 to call every patient back to their room.",
                 "Press H to hire a Doctor or Guard. It costs credits, and credits are tight! ESC closes the menu.",
                 "Building 3 is the storage room. Walk to its door and press E.",
@@ -921,7 +921,7 @@ public class Program {
             BufferedImage face = portraitFor(t);
             if (face != null) {
                 java.awt.Shape oldClip = g.getClip();
-                g.setClip(new java.awt.geom.RoundRectangle2D.Float(pX, pY, pS, pS, 12, 12));
+                g.clip(new java.awt.geom.RoundRectangle2D.Float(pX, pY, pS, pS, 12, 12));
                 Object oldHint = g.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
                 g.drawImage(face, pX + 2, pY + 2, pS - 4, pS - 4, null);
@@ -1946,6 +1946,12 @@ public class Program {
             int duty = 0;                      // 0 patrol, 1 mop duty, 2 broom duty (set by talking to the guard)
             Object cleanTarget = null;         // the puddle / leaf pile being cleaned (taskState 8 / 9)
             long cleanStartMillis = 0L;
+            // indoor patrols: guards now walk into the wards (to chase / escort residents, or just to look around)
+            boolean wantsIn = false;           // on the way to a ward door for a patrol
+            int patrolWard = 0, patrolFloor = 1;
+            long indoorUntilMillis = 0L;       // patrol inside until then, afterwards walk back out
+            boolean exitPicked = false;
+            long calledUntilMillis = 0L;       // taskState 10: called to the overseer, stands by until then
             long roamTimer = System.currentTimeMillis();
             Random rand = new Random();
 
@@ -2306,7 +2312,8 @@ public class Program {
             bindKey(KeyEvent.VK_1, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_1); else assignTaskToNearestStaff(1); });
             bindKey(KeyEvent.VK_2, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_2); else assignTaskToNearestStaff(2); });
             bindKey(KeyEvent.VK_3, e -> { if (!hirePanelOpen) assignTaskToNearestStaff(3); });
-            bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) callDoctorToOverseer(); });
+            bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) openCallMenu(); });
+            bindKey(KeyEvent.VK_Z, e -> cycleZoom());
             bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
             bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
             // H toggles the hire panel once per physical press: OS key-repeat fires onKeyPressed over and over while held, which made the panel flicker.
@@ -2332,6 +2339,7 @@ public class Program {
                 if (endScreenOpen) endScreenKey(keyCode);
                 else if (cardOpen()) cardKey(keyCode);
                 else if (pauseMenuOpen) pauseMenuKey(keyCode);
+                else if (callMenuOpen) callMenuKey(keyCode);
                 else if (talkTarget != null) talkMenuKey(keyCode);
                 else action.accept(e);
             });
@@ -2339,6 +2347,7 @@ public class Program {
 
         private void openPauseMenu() {
             if (transitionActive() || cardOpen()) return;
+            callMenuOpen = false;
             pauseMenuOpen = true;
             pauseSettingsOpen = false;
             pauseMenuRow = 0;
@@ -2396,6 +2405,8 @@ public class Program {
             }
             for (GuardData g : guards) {
                 g.roamTimer += ms;
+                g.indoorUntilMillis += ms;
+                g.calledUntilMillis += ms;
                 if (g.inStorage) g.storageStartMillis += ms;
                 if (g.nav.holdUntilMillis > 0) g.nav.holdUntilMillis += ms;
             }
@@ -2621,8 +2632,8 @@ public class Program {
         private static final float TOOL_REACH = 62f;
         private static final long TOOL_COOLDOWN_MILLIS = 380L;
         private static final long PUDDLE_DRY_MILLIS = 150_000L;
-        // tool stands out in the yard, right beside the small buildings (feet position): walk up and press E to pick the tool up / put it back
-        private static final float[][] TOOL_STANDS = {{322f, 442f}, {368f, 442f}};
+        // tool stands out in the yard, right next to the waste yard / trash place (feet position): walk up and press E to pick the tool up / put it back
+        private static final float[][] TOOL_STANDS = {{894f, 458f}, {924f, 458f}};
         private static final int RAIN_DROPS = 150;
         private static final Color[] LEAF_COLORS = {new Color(214, 120, 40), new Color(190, 60, 40),
                 new Color(222, 176, 52), new Color(150, 98, 46), new Color(120, 150, 52)};
@@ -2787,11 +2798,15 @@ public class Program {
         }
 
         private int nearbyToolStand(Rectangle bounds) {
+            int best = -1;
+            double bestDist = Double.MAX_VALUE;
             for (int i = 0; i < TOOL_STANDS.length; i++) {
                 Rectangle zone = new Rectangle((int) TOOL_STANDS[i][0] - 34, (int) TOOL_STANDS[i][1] - 40, 68, 54);
-                if (bounds.intersects(zone)) return i;
+                if (!bounds.intersects(zone)) continue;
+                double d = Math.abs(bounds.getCenterX() - TOOL_STANDS[i][0]);      // the stands are close together: pick the nearest one
+                if (d < bestDist) { bestDist = d; best = i; }
             }
-            return -1;
+            return best;
         }
 
         private void toggleTool(int tool) {
@@ -3684,7 +3699,7 @@ public class Program {
         private static final long TRANSITION_FADE_NANOS = 380_000_000L;
         private static final long TRANSITION_HOLD_NANOS = 950_000_000L;
         private static final String[] LOADING_TIPS = {
-                "Critical patients rest in bed - press 4 to bring a doctor to you.",
+                "Critical patients rest in bed - press 4 then 1 to bring a doctor to you.",
                 "Rain makes puddles: mop them before somebody slips.",
                 "Leaves pile up in the yard - sweep them with the broom.",
                 "Check your stock in the storage room (3rd building).",
@@ -4254,7 +4269,7 @@ public class Program {
                 if (isCritical(p)) {
                     if (!p.criticalNotified) {
                         p.criticalNotified = true;
-                        String cm = nameOf(p) + " is in CRITICAL condition! Press 4 to call a doctor.";
+                        String cm = nameOf(p) + " is in CRITICAL condition! Press 4, then 1 to call a doctor.";
                         currentEvent = cm;
                         addNotice(cm, new Color(240, 110, 95));
                         playSound("alert");
@@ -4647,6 +4662,14 @@ public class Program {
             }
             ensureNavGrids();
             placeActor(g);
+            if (g.taskState == 10) {
+                updateCalledGuard(g);
+                return;
+            }
+            if (g.isInside) {
+                updateGuardInside(g);
+                return;
+            }
 
             if (g.taskState == 0 && g.duty != 0 && g.escortTarget == null) pickCleanJob(g);
 
@@ -4661,16 +4684,21 @@ public class Program {
                 PatientData t = g.escortTarget;
                 boolean over = t == null || !patients.contains(t) || t.leaving
                         || (g.taskState == 6 && !t.escaping)
-                        || (g.taskState == 7 && (!t.escorted || t.isInside));
+                        || (g.taskState == 7 && !t.escorted);
                 if (over) {
-                    if (g.taskState == 7 && t != null && t.isInside) addNotice(nameOf(t) + " was escorted back inside.", new Color(132, 214, 165));
                     g.escortTarget = null;
                     g.taskState = 0;
                     g.roamPicked = false;
                     resetNav(g.nav);
                     return;
                 }
-                if (t.isInside) return;          // runaway is still in the building: wait for them to come out
+                if (t.isInside) {                // the resident is in a ward: follow them in through the door
+                    float sx = g.posX, sy = g.currentY;
+                    boolean si = g.isInside;
+                    travelTo(g, true, t.floor, t.ward, t.posX, t.currentY, g.taskState == 6 ? 2.1f : 1.3f);
+                    guardAfterMove(g, sx, sy, si, g.floor);
+                    return;
+                }
                 goalX = t.posX;
                 goalY = t.currentY;
                 double gap = Math.hypot(goalX - g.posX, goalY - g.currentY);
@@ -4720,9 +4748,30 @@ public class Program {
                 }
                 g.cleanStartMillis = 0L;
             } else {
-                if (!g.roamPicked || System.currentTimeMillis() - g.roamTimer > 7000) {
+                long nowG = System.currentTimeMillis();
+                if (g.wantsIn && nowG > g.indoorUntilMillis) g.wantsIn = false;
+                if (g.wantsIn) {                 // off to patrol inside a ward
+                    float sx = g.posX, sy = g.currentY;
+                    boolean si = g.isInside;
+                    travelTo(g, true, 1, g.patrolWard, 580f, 470f, 0.9f);
+                    if (g.isInside) {
+                        g.wantsIn = false;
+                        g.exitPicked = false;
+                        g.roamPicked = false;
+                        g.patrolFloor = 1;
+                    }
+                    guardAfterMove(g, sx, sy, si, g.floor);
+                    return;
+                }
+                if (!g.roamPicked || nowG - g.roamTimer > 7000) {
                     g.roamPicked = true;
-                    g.roamTimer = System.currentTimeMillis();
+                    g.roamTimer = nowG;
+                    if (g.duty == 0 && g.escortTarget == null && g.rand.nextInt(100) < 16) {   // sometimes: walk a round inside the wards
+                        g.wantsIn = true;
+                        g.patrolWard = g.rand.nextInt(2);
+                        g.indoorUntilMillis = nowG + 26_000L + g.rand.nextInt(20_000);
+                        return;
+                    }
                     float[] spot = randomSpot(g.rand, false, 200, 750, 410, 90);
                     g.targetX = spot[0];
                     g.targetY = spot[1];
@@ -4778,6 +4827,212 @@ public class Program {
             }
         }
 
+        // ---------- calling a guard / the key-4 choice ----------
+        private boolean callMenuOpen = false;
+        private long callMenuSince = 0L;
+
+        private void openCallMenu() {
+            if (transitionActive() || endScreenOpen || isStorageRoom()) {
+                if (isStorageRoom()) callDoctorToOverseer();
+                return;
+            }
+            callMenuOpen = !callMenuOpen;
+            callMenuSince = System.currentTimeMillis();
+        }
+
+        private void callMenuKey(int keyCode) {
+            if (keyCode == KeyEvent.VK_1 || keyCode == KeyEvent.VK_NUMPAD1) {
+                callMenuOpen = false;
+                callDoctorToOverseer();
+            } else if (keyCode == KeyEvent.VK_2 || keyCode == KeyEvent.VK_NUMPAD2) {
+                callMenuOpen = false;
+                callGuardToOverseer();
+            } else if (keyCode == KeyEvent.VK_4 || keyCode == KeyEvent.VK_ESCAPE || keyCode == KeyEvent.VK_Q) {
+                callMenuOpen = false;
+            }
+        }
+
+        private GuardData calledGuard() {
+            for (GuardData g : guards) if (g.taskState == 10) return g;
+            return null;
+        }
+
+        /** Sends the nearest free guard to the overseer (or sends the one already called back to his patrol). */
+        private void callGuardToOverseer() {
+            GuardData old = calledGuard();
+            if (old != null) {
+                old.taskState = 0;
+                old.roamPicked = false;
+                old.exitPicked = false;
+                resetNav(old.nav);
+                currentEvent = nameOf(old) + " went back to patrol.";
+                addNotice(currentEvent, new Color(163, 188, 196));
+                return;
+            }
+            boolean ovIn = insideBuilding != null && !isStorageRoom();
+            GuardData best = null;
+            double bestDist = Double.MAX_VALUE;
+            for (GuardData g : guards) {
+                if ((g.taskState != 0 && g.taskState != 8 && g.taskState != 9) || g.inStorage || g.entering || g.escortTarget != null) continue;
+                double d = Math.hypot(g.posX - overseerX, g.currentY - overseerY) + (g.isInside != ovIn ? 300 : 0)
+                        + (ovIn && g.isInside && (g.floor != currentFloor || g.ward != currentWard()) ? 150 : 0);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = g;
+                }
+            }
+            if (best == null) {
+                currentEvent = "No guard is free right now - they are all busy.";
+                return;
+            }
+            best.taskState = 10;
+            best.cleanTarget = null;
+            best.cleanStartMillis = 0L;
+            best.wantsIn = false;
+            best.calledUntilMillis = System.currentTimeMillis() + CALL_HOLD_MILLIS;
+            resetNav(best.nav);
+            currentEvent = nameOf(best) + " is coming to you. Press 4 then 2 to send him back.";
+            addNotice(currentEvent, new Color(132, 207, 228));
+        }
+
+        /** A called guard walks to the overseer and stands by, and still runs after anyone who tries to escape. */
+        private void updateCalledGuard(GuardData g) {
+            long now = System.currentTimeMillis();
+            if (now > g.calledUntilMillis) {
+                g.taskState = 0;
+                g.roamPicked = false;
+                g.exitPicked = false;
+                g.indoorUntilMillis = 0L;
+                resetNav(g.nav);
+                return;
+            }
+            float sx = g.posX, sy = g.currentY;
+            boolean si = g.isInside;
+            int sf = g.floor;
+            boolean ovIn = insideBuilding != null && !isStorageRoom();
+            float tx = ovIn ? overseerX + 40f : overseerX + 40f, ty = overseerY;
+            boolean sameSpace = g.isInside == ovIn && (!ovIn || (g.floor == currentFloor && g.ward == currentWard()));
+            double gap = sameSpace ? Math.hypot(g.posX - overseerX, g.currentY - overseerY) : Double.MAX_VALUE;
+            if (gap > 62.0) {
+                if (ovIn) travelTo(g, true, currentFloor, currentWard(), tx, ty, 1.9f);
+                else travelTo(g, false, 1, tx, ty, 1.9f);
+            } else {
+                double dx = overseerX - g.posX, dy = overseerY - g.currentY;      // stands next to the overseer, facing the same way
+                g.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? FACE_LEFT : FACE_RIGHT) : FACE_DOWN;
+            }
+            guardAfterMove(g, sx, sy, si, sf);
+        }
+
+        private void renderCallMenu(Graphics2D g) {
+            if (System.currentTimeMillis() - callMenuSince > 9000L) { callMenuOpen = false; return; }
+            int w = 380, h = 118, x = (WORLD_WIDTH - w) / 2, y = 64;
+            g.setColor(new Color(10, 20, 28, 232));
+            g.fillRoundRect(x, y, w, h, 14, 14);
+            g.setColor(new Color(244, 153, 75));
+            g.drawRoundRect(x, y, w, h, 14, 14);
+            g.setFont(new Font("SansSerif", Font.BOLD, 12));
+            g.setColor(new Color(244, 153, 75));
+            g.drawString("WHO DO YOU WANT?", x + 18, y + 24);
+            boolean docOut = false;
+            for (DoctorData d : doctors) if (d.state == 3) docOut = true;
+            String[] labels = {docOut ? "Send doctor back" : "Call a doctor", calledGuard() != null ? "Send guard back" : "Call a guard"};
+            String[] subs = {"Heals sick residents", "Stops runaways"};
+            for (int i = 0; i < 2; i++) {
+                int bx = x + 16 + i * 176;
+                g.setColor(new Color(28, 46, 62, 240));
+                g.fillRoundRect(bx, y + 36, 168, 56, 10, 10);
+                g.setColor(new Color(86, 112, 126, 220));
+                g.drawRoundRect(bx, y + 36, 168, 56, 10, 10);
+                g.setFont(new Font("SansSerif", Font.BOLD, 20));
+                g.setColor(new Color(244, 153, 75));
+                g.drawString(String.valueOf(i + 1), bx + 12, y + 70);
+                g.setFont(new Font("SansSerif", Font.BOLD, 13));
+                g.setColor(new Color(244, 244, 236));
+                g.drawString(labels[i], bx + 36, y + 58);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 10));
+                g.setColor(new Color(163, 188, 196));
+                g.drawString(subs[i], bx + 36, y + 74);
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setColor(new Color(151, 177, 188));
+            g.drawString("PRESS  1  OR  2        4 / ESC  CANCEL", x + 18, y + h - 10);
+        }
+
+        /** Facing + walk animation after a guard moved (ignores the instant hops through doors and stairs). */
+        private void guardAfterMove(GuardData g, float startX, float startY, boolean startInside, int startFloor) {
+            if (g.isInside != startInside || g.floor != startFloor) return;
+            float movedX = g.posX - startX, movedY = g.currentY - startY;
+            if ((movedX != 0f || movedY != 0f) && Math.abs(movedX) < 12f && Math.abs(movedY) < 12f) {
+                updateGuardFlashlightAim(g, movedX, movedY);
+                float ax = Math.abs(movedX), ay = Math.abs(movedY);
+                if (ax > ay * 1.25f) g.facing = movedX < 0 ? FACE_LEFT : FACE_RIGHT;
+                else if (ay > ax * 1.25f) g.facing = movedY < 0 ? FACE_UP : FACE_DOWN;
+                long now = System.nanoTime();
+                if (now - g.lastMoveNanos > GUARD_WALK_HOLD_NANOS) g.walkStartNanos = now;
+                g.lastMoveNanos = now;
+            }
+        }
+
+        /** A guard inside a ward: follows a runaway / escorted resident, otherwise patrols the rooms for a while and walks back out. */
+        private void updateGuardInside(GuardData g) {
+            long now = System.currentTimeMillis();
+            float sx = g.posX, sy = g.currentY;
+            boolean si = g.isInside;
+            int sf = g.floor;
+            if (g.taskState == 6 || g.taskState == 7) {
+                PatientData t = g.escortTarget;
+                boolean over = t == null || !patients.contains(t) || t.leaving
+                        || (g.taskState == 6 && !t.escaping) || (g.taskState == 7 && !t.escorted);
+                if (over) {
+                    g.escortTarget = null;
+                    g.taskState = 0;
+                    g.roamPicked = false;
+                    g.exitPicked = false;
+                    g.indoorUntilMillis = now + 9000L;       // look around the ward for a moment, then head back out
+                    resetNav(g.nav);
+                    return;
+                }
+                boolean same = t.isInside && t.floor == g.floor && t.ward == g.ward;
+                double gap = same ? Math.hypot(t.posX - g.posX, t.currentY - g.currentY) : Double.MAX_VALUE;
+                if (g.taskState == 6 && gap <= 22) {          // caught inside the building
+                    t.escaping = false;
+                    t.escorted = true;
+                    g.taskState = 7;
+                    resetNav(g.nav);
+                    String msg = nameOf(g) + " stopped " + nameOf(t) + " and is escorting them back to their room.";
+                    currentEvent = msg;
+                    addNotice(msg, new Color(245, 200, 112));
+                    return;
+                }
+                if (g.taskState == 7 && gap <= 20) return;      // walking alongside: let the resident lead
+                travelTo(g, t.isInside, t.floor, t.ward, t.posX, t.currentY, g.taskState == 6 ? 2.1f : 1.3f);
+            } else if (g.taskState != 0 || g.duty != 0 || now > g.indoorUntilMillis) {
+                if (!g.exitPicked) {                             // time to go back out to the walkway
+                    g.exitPicked = true;
+                    float[] spot = randomSpot(g.rand, false, 200, 750, 410, 90);
+                    g.targetX = spot[0];
+                    g.targetY = spot[1];
+                }
+                travelTo(g, false, 1, g.targetX, g.targetY, g.taskState > 0 ? 1.5f : 0.9f);
+                if (!g.isInside) {
+                    g.roamPicked = true;
+                    g.roamTimer = now;
+                }
+            } else {
+                g.exitPicked = false;
+                if (!g.roamPicked || now - g.roamTimer > 6500) {
+                    g.roamPicked = true;
+                    g.roamTimer = now;
+                    float[] spot = randomSpot(g.rand, true, 180, 780, 280, 220);
+                    g.targetX = spot[0];
+                    g.targetY = spot[1];
+                    if (g.rand.nextInt(100) < 30) g.patrolFloor = 1 + g.rand.nextInt(3);
+                }
+                travelTo(g, true, g.patrolFloor, g.ward, g.targetX, g.targetY, 0.7f);
+            }
+            guardAfterMove(g, sx, sy, si, sf);
+        }
+
         /** Slowly swings the guard's flashlight toward the direction they are walking. */
         private void updateGuardFlashlightAim(GuardData guard, float moveX, float moveY) {
             double desiredAngle = Math.atan2(moveY, moveX);
@@ -4822,8 +5077,8 @@ public class Program {
             GuardData best = null;
             double bestDist = Double.MAX_VALUE;
             for (GuardData g : guards) {
-                if ((g.taskState != 0 && g.taskState != 8 && g.taskState != 9) || g.inStorage || g.escortTarget != null) continue;
-                double d = Math.hypot(g.posX - p.posX, g.currentY - p.currentY);
+                if ((g.taskState != 0 && g.taskState != 8 && g.taskState != 9 && g.taskState != 10) || g.inStorage || g.escortTarget != null) continue;
+                double d = Math.hypot(g.posX - p.posX, g.currentY - p.currentY) + (g.isInside != p.isInside ? 250 : 0);
                 if (d < bestDist) {
                     bestDist = d;
                     best = g;
@@ -4847,11 +5102,11 @@ public class Program {
         private static final float REST_HEAL_PER_TICK = 0.025f;
         private static final String[] GAME_NAMES = {"Chess", "Cards", "Ball toss", "Chat", "Basketball"};
         private static final String[][] GAME_LINES = {
-                {"Your move.", "Hmm... let me think.", "Check!", "Careful with that knight."},
-                {"Read 'em and weep!", "Go fish?", "I fold.", "Deal again."},
-                {"Nice catch!", "Over here!", "Whoa, too high!", "Again!"},
-                {"Did you hear that?", "I miss home too.", "Tell me more.", "Ha, really?"},
-                {"Pass it here!", "Nice shot!", "Defence!", "Too easy!", "Game point!"}};
+                {"Your move.", "Hmm... let me think.", "Check!", "Careful with that knight.", "Is that a trap?", "Checkmate in three...", "You always open like that."},
+                {"Read 'em and weep!", "Go fish?", "I fold.", "Deal again.", "Full house!", "Are you bluffing?", "Last card, last chance."},
+                {"Nice catch!", "Over here!", "Whoa, too high!", "Again!", "Bounce it!", "Butterfingers!", "Catch!"},
+                {"Did you hear that?", "I miss home too.", "Tell me more.", "Ha, really?", "Remember the market?", "What's the first thing you'll eat?", "Rain again..."},
+                {"Pass it here!", "Nice shot!", "Defence!", "Too easy!", "Game point!", "Splash!", "Rebound!", "Ankle-breaker!"}};
         // the basketball court painted on map_bg2.png (world pixels): hoops at x 750 and x 1030, centre line at y 152
         private static final float COURT_HOOP_LEFT_X = 752f, COURT_HOOP_RIGHT_X = 1030f, COURT_HOOP_Y = 152f;
 
@@ -4938,6 +5193,25 @@ public class Program {
             PatientData q = p.playPartner;
             int kind = p.playKind;
             long now = System.currentTimeMillis();
+            String result = null;
+            if (completed && q != null) {                                  // work out who won before the pair is reset
+                PatientData host = p.playHost ? p : q, guest = host == p ? q : p;
+                long t = now - host.playStartMillis;
+                int pick = Math.floorMod(host.id * 31 + (int) (t / 1000L), 2);
+                PatientData win = pick == 0 ? host : guest, lose = win == host ? guest : host;
+                switch (kind) {
+                    case 0: result = nameOf(win) + " checkmated " + nameOf(lose) + " at chess!"; break;
+                    case 1: result = nameOf(win) + " took the card game off " + nameOf(lose) + "!"; break;
+                    case 2: result = nameOf(host) + " and " + nameOf(guest) + " kept the ball up for " + (6 + Math.floorMod(host.id + (int) (t / 1500L), 9)) + " throws!"; break;
+                    case 3: result = nameOf(p) + " and " + nameOf(q) + " had a nice chat."; break;
+                    default: {
+                        int[] sc = basketScores(host, now);
+                        int hi = Math.max(sc[0], sc[1]), lo = Math.min(sc[0], sc[1]);
+                        if (hi == lo) result = nameOf(host) + " and " + nameOf(guest) + " drew " + hi + "-" + lo + " at basketball!";
+                        else result = nameOf(sc[0] > sc[1] ? host : guest) + " beat " + nameOf(sc[0] > sc[1] ? guest : host) + " " + hi + "-" + lo + " at basketball!";
+                    }
+                }
+            }
             resetPlay(p, now);
             if (q != null && q.playPartner == p) resetPlay(q, now);
             p.nextPlayMillis = now + (completed ? 45_000L + p.rand.nextInt(40_000) : 15_000L);
@@ -4946,8 +5220,9 @@ public class Program {
                 p.hp = Math.min(100f, p.hp + 4f);
                 q.hp = Math.min(100f, q.hp + 4f);
                 score += 4;
-                addNotice(nameOf(p) + " and " + nameOf(q) + (kind == 3 ? " had a nice chat." : " finished a game of "
-                        + GAME_NAMES[kind].toLowerCase() + ".") + "  +4 HP each", new Color(132, 214, 165));
+                addPop(p, "GG!", new Color(255, 232, 170));
+                addPop(q, "GG!", new Color(255, 232, 170));
+                addNotice(result + "  +4 HP each", new Color(132, 214, 165));
             }
         }
 
@@ -4998,48 +5273,241 @@ public class Program {
             g.fillRect(cx + 7, by + 11, 3, 8);
         }
 
+        // ---- little drawing helpers for the games ----
+        private void drawHeartIcon(Graphics2D g, int x, int y, int r, Color c) {
+            g.setColor(c);
+            g.fillOval(x - r, y - r, r + 1, r + 1);
+            g.fillOval(x, y - r, r + 1, r + 1);
+            g.fillPolygon(new int[]{x - r, x + r + 1, x}, new int[]{y - r / 2 + 1, y - r / 2 + 1, y + r + 1}, 3);
+        }
+
+        private void drawNoteIcon(Graphics2D g, int x, int y, Color c) {
+            g.setColor(c);
+            g.fillOval(x - 2, y, 4, 3);
+            g.drawLine(x + 1, y + 1, x + 1, y - 7);
+            g.drawLine(x + 1, y - 7, x + 4, y - 5);
+        }
+
+        private void drawSparkle(Graphics2D g, int x, int y, int r, Color c) {
+            g.setColor(c);
+            g.drawLine(x - r, y, x + r, y);
+            g.drawLine(x, y - r, x, y + r);
+            g.drawLine(x - r / 2, y - r / 2, x + r / 2, y + r / 2);
+            g.drawLine(x - r / 2, y + r / 2, x + r / 2, y - r / 2);
+        }
+
+        private void drawSpadeIcon(Graphics2D g, int x, int y, Color c) {
+            g.setColor(c);
+            g.fillOval(x - 3, y - 1, 3, 3);
+            g.fillOval(x, y - 1, 3, 3);
+            g.fillPolygon(new int[]{x - 3, x + 3, x}, new int[]{y, y, y - 4}, 3);
+            g.fillRect(x - 1, y + 1, 2, 3);
+        }
+
+        private void drawCardRect(Graphics2D g, double x, double y, double angle, boolean faceUp, int suit, boolean winner) {
+            Graphics2D c = (Graphics2D) g.create();
+            c.translate(x, y);
+            c.rotate(angle);
+            c.setColor(new Color(20, 20, 26));
+            c.fillRect(-3, -5, 7, 10);
+            if (faceUp) {
+                c.setColor(new Color(252, 250, 244));
+                c.fillRect(-2, -4, 5, 8);
+                if (suit == 0) drawHeartIcon(c, 0, 1, 1, new Color(206, 48, 54));
+                else drawSpadeIcon(c, 0, 1, new Color(34, 34, 44));
+                if (winner) c.setColor(new Color(255, 214, 90));
+            } else {
+                c.setColor(new Color(58, 96, 156));
+                c.fillRect(-2, -4, 5, 8);
+                c.setColor(new Color(214, 226, 244));
+                c.drawRect(-1, -3, 3, 6);
+            }
+            c.dispose();
+        }
+
+        /** Is shot number n of this basketball game good? (deterministic, so the scoreboard and the ball agree) */
+        private boolean basketMade(PatientData host, int n) {
+            return Math.floorMod(n * 5 + host.id * 3, 7) < 4;
+        }
+
+        /** {host points, guest points} after the shots played so far (the host shoots on even turns, the guest on odd). */
+        private int[] basketScores(PatientData host, long now) {
+            long t = now - host.playStartMillis;
+            int n = (int) Math.max(0, t / 3600L);
+            double ph = (t % 3600L) / 3600.0;
+            int a = 0, b = 0;
+            for (int k = 0; k < n; k++) if (basketMade(host, k)) { if (k % 2 == 0) a++; else b++; }
+            if (ph > 0.82 && basketMade(host, n)) { if (n % 2 == 0) a++; else b++; }
+            return new int[]{a, b};
+        }
+
         private void drawGameProp(Graphics2D g, PatientData p, PatientData q, double mx, double fy, long now) {
             int cx = (int) Math.round(mx), by = (int) Math.round(fy) - 22;
+            long t = Math.max(0L, now - p.playStartMillis);
+            double ax = p.posX + PLAYER_WIDTH / 2.0, bx2 = q.posX + PLAYER_WIDTH / 2.0;
             switch (p.playKind) {
-                case 0:
+                case 0: {       // chess: a real little board, pieces that slide, and a clock showing whose turn it is
                     drawTinyTable(g, cx, by);
-                    for (int r = 0; r < 2; r++) {
-                        for (int c = 0; c < 4; c++) {
-                            g.setColor((r + c) % 2 == 0 ? new Color(240, 232, 214) : new Color(70, 52, 40));
-                            g.fillRect(cx - 10 + c * 5, by + 4 + r * 4, 5, 4);
+                    int bx = cx - 12, bY = by;
+                    g.setColor(new Color(20, 16, 14));
+                    g.fillRect(bx - 1, bY - 1, 26, 10);
+                    for (int r = 0; r < 4; r++) {
+                        for (int c = 0; c < 8; c++) {
+                            g.setColor((r + c) % 2 == 0 ? new Color(236, 224, 196) : new Color(112, 78, 52));
+                            g.fillRect(bx + c * 3, bY + r * 2, 3, 2);
+                        }
+                    }
+                    int[] baseCols = {0, 2, 3, 5, 7};
+                    long move = t / 2400L;
+                    double slide = Math.min(1.0, (t % 2400L) / 400.0);
+                    for (int side = 0; side < 2; side++) {
+                        for (int i = 0; i < 5; i++) {
+                            long mv = move / 2 + (side == 0 ? 0 : 0);              // each side moves on its own turn
+                            long myMoves = (mv - i + 4) / 5;
+                            if (mv < i) myMoves = 0;
+                            boolean mover = (move % 2 == side) && (mv % 5 == i);
+                            int stage = (int) Math.min(2, myMoves);
+                            int row = side == 0 ? 3 - stage : stage;
+                            int rowPrev = side == 0 ? 3 - Math.max(0, stage - 1) : Math.max(0, stage - 1);
+                            double rr = mover ? rowPrev + (row - rowPrev) * slide : row;
+                            int col = (baseCols[i] + (int) (myMoves / 3)) % 8;
+                            g.setColor(side == 0 ? new Color(250, 248, 238) : new Color(28, 24, 32));
+                            g.fillRect(bx + col * 3, bY + (int) Math.round(rr * 2), 2, 2);
+                            if (mover && slide >= 1.0) {
+                                g.setColor(new Color(255, 214, 90, 150));
+                                g.drawRect(bx + col * 3 - 1, bY + row * 2 - 1, 3, 2);
+                            }
+                        }
+                    }
+                    boolean leftTurn = move % 2 == 0;
+                    g.setColor(new Color(24, 26, 34));
+                    g.fillRect(cx + 14, by + 3, 9, 6);
+                    g.setColor(leftTurn ? new Color(110, 230, 130) : new Color(70, 80, 70));
+                    g.fillRect(cx + 15, by + 4, 3, 3);
+                    g.setColor(!leftTurn ? new Color(110, 230, 130) : new Color(70, 80, 70));
+                    g.fillRect(cx + 19, by + 4, 3, 3);
+                    break;
+                }
+                case 1: {       // cards: deal, hold a fan, play one each, flip and see who won
+                    drawTinyTable(g, cx, by);
+                    long ph = t % 6000L;
+                    int suitL = Math.floorMod(p.id, 2), suitR = Math.floorMod(p.id / 2 + (int) (t / 6000L), 2);
+                    boolean leftWins = Math.floorMod(p.id + (int) (t / 6000L), 2) == 0;
+                    double leftX = Math.min(ax, bx2) + 4, rightX = Math.max(ax, bx2) - 4, handY = fy - 27;
+                    if (ph < 1800) {                                    // deal: four cards fly out, alternating
+                        g.setColor(new Color(20, 20, 26));
+                        for (int i = 0; i < 3; i++) g.fillRect(cx - 3 + i, by + 1 - i, 7, 9);
+                        int k = (int) (ph / 450L);
+                        double f = (ph % 450L) / 450.0;
+                        double tx = k % 2 == 0 ? leftX : rightX;
+                        drawCardRect(g, cx + (tx - cx) * f, by + 4 + (handY - by - 4) * f - Math.sin(f * Math.PI) * 6, f * 5 * (k % 2 == 0 ? -1 : 1), false, 0, false);
+                    } else if (ph < 4000) {                             // hold a fan of three, deck waits on the table
+                        g.setColor(new Color(20, 20, 26));
+                        for (int i = 0; i < 3; i++) g.fillRect(cx - 3 + i, by + 1 - i, 7, 9);
+                        for (int side = 0; side < 2; side++) {
+                            double fx = side == 0 ? leftX : rightX;
+                            double dir = side == 0 ? 1 : -1;
+                            for (int i = -1; i <= 1; i++) {
+                                drawCardRect(g, fx + dir * 2 + i * 3, handY - Math.abs(i), i * 0.35, false, 0, false);
+                            }
+                            g.setColor(new Color(236, 196, 160));
+                            g.fillRect((int) (fx + dir * 2) - 1, (int) handY + 4, 3, 3);     // thumb on the fan
+                        }
+                    } else {                                            // play one card each, then flip them
+                        double f = Math.min(1.0, (ph - 4000) / 600.0);
+                        boolean flipped = ph >= 5000;
+                        double lx = leftX + (cx - 5 - leftX) * f, rx = rightX + (cx + 5 - rightX) * f;
+                        double yy = handY + (by + 3 - handY) * f - Math.sin(f * Math.PI) * 5;
+                        drawCardRect(g, lx, yy, 0, flipped, suitL, leftWins);
+                        drawCardRect(g, rx, yy, 0, flipped, suitR, !leftWins);
+                        if (flipped) {
+                            double sx = leftWins ? cx - 5 : cx + 5;
+                            double pulse = 0.5 + 0.5 * Math.sin(now / 90.0);
+                            drawSparkle(g, (int) sx + 4, by - 6, 2 + (int) (pulse * 2), new Color(255, 226, 120));
                         }
                     }
                     break;
-                case 1:
-                    drawTinyTable(g, cx, by);
-                    g.setColor(new Color(250, 250, 246));
-                    g.fillRect(cx - 9, by + 2, 7, 9);
-                    g.fillRect(cx + 1, by + 3, 7, 9);
-                    g.setColor(new Color(200, 50, 50));
-                    g.fillRect(cx - 7, by + 5, 3, 3);
-                    g.setColor(new Color(40, 40, 50));
-                    g.fillRect(cx + 3, by + 6, 3, 3);
-                    break;
-                case 2: {
-                    double t = (now % 1500L) / 1500.0;
-                    double tri = t < 0.5 ? t * 2 : (1 - t) * 2;
-                    double bx = (p.posX + PLAYER_WIDTH / 2.0) * (1 - tri) + (q.posX + PLAYER_WIDTH / 2.0) * tri;
-                    double byy = fy - 26 - Math.sin(tri * Math.PI) * 14;
-                    g.setColor(new Color(0, 0, 0, 50));
-                    g.fillOval((int) bx - 3, (int) fy - 3, 7, 3);
-                    g.setColor(new Color(236, 120, 60));
-                    g.fillOval((int) bx - 3, (int) byy - 3, 7, 7);
+                }
+                case 2: {       // ball toss: arcs, the odd bounce pass, a spin mark, a short trail and a catch sparkle
+                    long n = t / 1500L;
+                    double f = (t % 1500L) / 1500.0;
+                    boolean forward = n % 2 == 0;
+                    double fromX = forward ? ax : bx2, toX = forward ? bx2 : ax;
+                    boolean bounce = n % 3 == 2;
+                    Color[] colors = {new Color(236, 120, 60), new Color(240, 200, 60), new Color(80, 150, 230)};
+                    Color ball = colors[Math.floorMod(p.id, colors.length)];
+                    for (int trail = 3; trail >= 0; trail--) {
+                        double ff = Math.max(0, f - trail * 0.045);
+                        double bx = fromX + (toX - fromX) * ff;
+                        double by3 = bounce ? (fy - 4) - (22) * Math.abs(Math.cos(Math.PI * ff)) : fy - 26 - Math.sin(ff * Math.PI) * 14;
+                        if (trail > 0) { g.setColor(new Color(ball.getRed(), ball.getGreen(), ball.getBlue(), 60 - trail * 14)); g.fillOval((int) bx - 2, (int) by3 - 2, 5, 5); continue; }
+                        double lift = bounce ? 0 : Math.sin(ff * Math.PI) * 14;
+                        g.setColor(new Color(0, 0, 0, 50));
+                        int sw = (int) (7 - lift / 4);
+                        g.fillOval((int) bx - sw / 2, (int) fy - 3, sw, 3);
+                        boolean squash = bounce && Math.abs(Math.cos(Math.PI * ff)) < 0.08;
+                        g.setColor(ball);
+                        if (squash) g.fillOval((int) bx - 4, (int) by3 - 2, 9, 5); else g.fillOval((int) bx - 3, (int) by3 - 3, 7, 7);
+                        g.setColor(new Color(255, 255, 255, 170));
+                        double ang = t / 70.0;
+                        g.drawLine((int) (bx - Math.cos(ang) * 3), (int) (by3 - Math.sin(ang) * 3), (int) (bx + Math.cos(ang) * 3), (int) (by3 + Math.sin(ang) * 3));
+                    }
+                    if (f > 0.9 || f < 0.08) drawSparkle(g, (int) (f > 0.5 ? toX : fromX), (int) fy - 30, 3, new Color(255, 240, 180, 200));
                     break;
                 }
-                case 4: {       // basketball: pass, pass back, then a shot at the nearer hoop
-                    double t = (now % 3600L) / 3600.0;
-                    double ax = p.posX + PLAYER_WIDTH / 2.0, ay = fy - 30, bx2 = q.posX + PLAYER_WIDTH / 2.0, by2 = fy - 30;
-                    double hx = ax < (COURT_HOOP_LEFT_X + COURT_HOOP_RIGHT_X) / 2 ? COURT_HOOP_LEFT_X : COURT_HOOP_RIGHT_X;
+                case 3: {       // chat: a stool with two steaming cups, and little symbols floating up from whoever is talking
+                    drawTinyTable(g, cx, by);
+                    g.setColor(new Color(236, 232, 222));
+                    g.fillRect(cx - 7, by + 3, 4, 5);
+                    g.fillRect(cx + 3, by + 3, 4, 5);
+                    g.setColor(new Color(120, 74, 44));
+                    g.fillRect(cx - 6, by + 4, 2, 1);
+                    g.fillRect(cx + 4, by + 4, 2, 1);
+                    for (int c = 0; c < 2; c++) {                       // steam
+                        int sx = cx - 5 + c * 10;
+                        for (int i = 0; i < 3; i++) {
+                            double ph = ((now + c * 400 + i * 330) % 1500L) / 1500.0;
+                            g.setColor(new Color(235, 240, 245, (int) (110 * (1 - ph))));
+                            g.fillRect(sx + (int) Math.round(Math.sin(ph * 6 + i) * 2), by + 1 - (int) (ph * 10), 1, 2);
+                        }
+                    }
+                    for (int k = 0; k < 2; k++) {                       // floating symbols from each speaker in turn
+                        long slot = (t + k * 1500L) / 3000L;
+                        double ph = ((t + k * 1500L) % 3000L) / 3000.0;
+                        if (ph > 0.75) continue;
+                        double hx = (k == 0 ? ax : bx2) + Math.sin(ph * 7) * 3;
+                        double hy = fy - 50 - ph * 26;
+                        int icon = Math.floorMod((int) slot + p.id + k, 5);
+                        Color c = new Color(255, 255, 255, (int) (230 * (1 - ph / 0.75)));
+                        switch (icon) {
+                            case 0: drawHeartIcon(g, (int) hx, (int) hy, 3, new Color(236, 98, 118, c.getAlpha())); break;
+                            case 1: drawNoteIcon(g, (int) hx, (int) hy, new Color(160, 210, 255, c.getAlpha())); break;
+                            case 2: drawSparkle(g, (int) hx, (int) hy, 3, new Color(255, 230, 130, c.getAlpha())); break;
+                            case 3: g.setFont(new Font("SansSerif", Font.BOLD, 11)); g.setColor(new Color(255, 214, 120, c.getAlpha())); g.drawString("?", (int) hx - 2, (int) hy); break;
+                            default: g.setFont(new Font("SansSerif", Font.BOLD, 10)); g.setColor(new Color(255, 240, 200, c.getAlpha())); g.drawString("ha", (int) hx - 5, (int) hy); break;
+                        }
+                    }
+                    break;
+                }
+                case 4: {       // basketball: two passes, then one of them shoots (made = swish and a net flick, missed = clang off the rim); scoreboard on the court
+                    int n = (int) (t / 3600L);
+                    double ph = (t % 3600L) / 3600.0;
+                    boolean hostShoots = n % 2 == 0;
+                    PatientData shooter = hostShoots ? p : q, passer = hostShoots ? q : p;
+                    double sx = shooter.posX + PLAYER_WIDTH / 2.0, sy = fy - 30, px2 = passer.posX + PLAYER_WIDTH / 2.0;
+                    boolean made = basketMade(p, n);
+                    double hx = sx < (COURT_HOOP_LEFT_X + COURT_HOOP_RIGHT_X) / 2 ? COURT_HOOP_LEFT_X : COURT_HOOP_RIGHT_X;
                     double x, y, f;
-                    if (t < 0.28) { f = t / 0.28; x = ax + (bx2 - ax) * f; y = ay + (by2 - ay) * f - Math.sin(f * Math.PI) * 10; }
-                    else if (t < 0.56) { f = (t - 0.28) / 0.28; x = bx2 + (ax - bx2) * f; y = by2 + (ay - by2) * f - Math.sin(f * Math.PI) * 10; }
-                    else if (t < 0.82) { f = (t - 0.56) / 0.26; x = ax + (hx - ax) * f; y = ay + (COURT_HOOP_Y - ay) * f - Math.sin(f * Math.PI) * 34; }
-                    else { f = (t - 0.82) / 0.18; x = hx + (ax - hx) * f; y = COURT_HOOP_Y + (ay - COURT_HOOP_Y) * f + Math.abs(Math.sin(f * Math.PI * 3)) * -8; }
+                    boolean dribble = false;
+                    if (ph < 0.14) { f = ph / 0.14; x = sx; y = sy + 8 - Math.abs(Math.sin(f * Math.PI * 2)) * 14; dribble = true; }
+                    else if (ph < 0.38) { f = (ph - 0.14) / 0.24; x = sx + (px2 - sx) * f; y = sy + (sy - sy) * f - Math.sin(f * Math.PI) * 10; }
+                    else if (ph < 0.58) { f = (ph - 0.38) / 0.20; x = px2 + (sx - px2) * f; y = sy - Math.sin(f * Math.PI) * 10; }
+                    else if (ph < 0.82) { f = (ph - 0.58) / 0.24; x = sx + (hx - sx) * f; y = sy + (COURT_HOOP_Y - sy) * f - Math.sin(f * Math.PI) * 34; }
+                    else {
+                        f = (ph - 0.82) / 0.18;
+                        if (made) { x = hx + (sx - hx) * f; y = COURT_HOOP_Y + Math.min(f * 3, 1) * 8 + (sy - COURT_HOOP_Y - 8) * f - Math.abs(Math.sin(f * Math.PI * 3)) * 8 * f; }
+                        else { double kick = (hx < 900 ? 1 : -1) * 12; x = hx + kick * Math.sin(Math.min(1, f * 2) * Math.PI / 2) + (sx - hx - kick) * f; y = COURT_HOOP_Y + (sy - COURT_HOOP_Y) * f - Math.abs(Math.sin(f * Math.PI * 3)) * 10; }
+                    }
                     g.setColor(new Color(0, 0, 0, 50));
                     g.fillOval((int) x - 4, (int) fy - 3, 8, 3);
                     g.setColor(new Color(224, 112, 40));
@@ -5047,11 +5515,32 @@ public class Program {
                     g.setColor(new Color(80, 40, 16));
                     g.drawOval((int) x - 4, (int) y - 4, 9, 9);
                     g.drawLine((int) x - 4, (int) y, (int) x + 4, (int) y);
-                    if (t >= 0.80 && t < 0.92) {
-                        g.setFont(new Font("SansSerif", Font.BOLD, 11));
-                        g.setColor(new Color(255, 232, 170));
-                        g.drawString("SWISH!", (int) hx - 18, (int) COURT_HOOP_Y - 18 - (int) ((t - 0.80) * 60));
+                    g.drawLine((int) x, (int) y - 4, (int) x, (int) y + 4);
+                    if (ph >= 0.76 && ph < 0.95) {
+                        if (made) {                                      // net flick
+                            double sway = Math.sin((ph - 0.76) * 70) * 2;
+                            g.setColor(new Color(250, 250, 250, 190));
+                            for (int i = -2; i <= 2; i++) g.drawLine((int) hx + i * 2, (int) COURT_HOOP_Y + 3, (int) hx + i + (int) sway, (int) COURT_HOOP_Y + 11);
+                        }
+                        if (ph >= 0.80) {
+                            g.setFont(new Font("SansSerif", Font.BOLD, 11));
+                            g.setColor(made ? new Color(255, 232, 170) : new Color(190, 196, 206));
+                            g.drawString(made ? "SWISH!" : "CLANG!", (int) hx - 20, (int) COURT_HOOP_Y - 18 - (int) ((ph - 0.80) * 60));
+                        }
                     }
+                    int[] sc = basketScores(p, now);                    // scoreboard hanging over the court
+                    int sbx = 790, sby = 128;
+                    g.setColor(new Color(10, 14, 20, 225));
+                    g.fillRoundRect(sbx, sby, 74, 14, 5, 5);
+                    g.setColor(new Color(244, 153, 75));
+                    g.drawRoundRect(sbx, sby, 74, 14, 5, 5);
+                    g.setFont(new Font("SansSerif", Font.BOLD, 9));
+                    g.setColor(new Color(236, 241, 238));
+                    String l = nameOf(p).substring(0, 1) + " " + sc[0], r = sc[1] + " " + nameOf(q).substring(0, 1);
+                    g.drawString(l, sbx + 6, sby + 10);
+                    g.drawString(r, sbx + 68 - g.getFontMetrics().stringWidth(r), sby + 10);
+                    g.setColor(new Color(255, 214, 90));
+                    g.drawString("-", sbx + 35, sby + 10);
                     break;
                 }
                 default:
@@ -5414,7 +5903,7 @@ public class Program {
             best.calledUntilMillis = 0L;
             best.waitStartMillis = 0L;
             resetNav(best.nav);
-            currentEvent = "Dr. " + nameOf(best) + " is coming to you. Press 4 again to send her back.";
+            currentEvent = "Dr. " + nameOf(best) + " is coming to you. Press 4 then 1 again to send her back.";
         }
 
         /** A called doctor looks after anyone who needs care close to the overseer. */
@@ -5512,7 +6001,7 @@ public class Program {
                 d.calledReported = true;
                 d.calledUntilMillis = nowMs + CALL_HOLD_MILLIS;
                 if (takeCriticalCase(d) || takeNeedyNearOverseer(d, ovIn, refX, refY)) return;
-                String msg = "Dr. " + nameOf(d) + " reporting - nobody needs care nearby. Press 4 to send me back.";
+                String msg = "Dr. " + nameOf(d) + " reporting - nobody needs care nearby. Press 4 then 1 to send me back.";
                 currentEvent = msg;
                 addNotice(msg, new Color(132, 207, 228));
             } else if (takeCriticalCase(d) || takeNeedyNearOverseer(d, ovIn, refX, refY)) {
@@ -6579,6 +7068,91 @@ public class Program {
             return poly;
         }
 
+        // ---------- PIXELATED FLASHLIGHT BEAMS ----------
+        private static final int BEAM_PX = 3;                 // one "pixel" of light in world px (2 = finer, 4 = chunkier)
+        private static final double BEAM_RANGE = 150.0;       // same as isOverseerInGuardLight()
+        private static final int[][] BAYER4 = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+        private static final int[] BEAM_ALPHA = {0, 30, 56, 84, 116};   // 5 light levels, like palette steps
+
+        /** Pixel-art flashlight: banded + ordered-dithered cone, bright core, fades with distance, glows where it hits a wall. */
+        private void renderPixelBeam(Graphics2D g, GuardData guard, double lamp) {
+            double[] o = guardBeamOrigin(guard);
+            renderPixelCone(g, o[0], o[1], Math.cos(guard.flashlightAngle), Math.sin(guard.flashlightAngle), BEAM_RANGE, 6, 44, lamp, true);
+        }
+
+        /** Generic pixel-art light cone (guard torches, car headlights). blockable = walls / buildings stop the light. */
+        private void renderPixelCone(Graphics2D g, double ox, double oy, double dx, double dy, double range,
+                                     double nearHalf, double farHalf, double lamp, boolean blockable) {
+            double px = -dy, py = dx;
+            final int rays = 28;
+
+            double[] reach = new double[rays + 1];
+            double[] rayLen = new double[rays + 1];
+            for (int i = 0; i <= rays; i++) {
+                double t = -1.0 + 2.0 * i / rays;
+                double nx = ox + px * nearHalf * t, ny = oy + py * nearHalf * t;
+                double fx = ox + dx * range + px * farHalf * t, fy = oy + dy * range + py * farHalf * t;
+                reach[i] = blockable ? lightReach(nx, ny, fx, fy) : 1.0;
+                rayLen[i] = Math.hypot(fx - ox, fy - oy);
+            }
+
+            Color[] pal = new Color[BEAM_ALPHA.length];
+            for (int l = 1; l < pal.length; l++) {
+                int a = (int) Math.round(BEAM_ALPHA[l] * Math.min(1.0, lamp));
+                pal[l] = l == 4 ? new Color(255, 246, 200, a) : l == 3 ? new Color(255, 236, 150, a) : new Color(255, 224, 118, a);
+            }
+
+            double[] xs = {ox, ox + dx * range + px * farHalf, ox + dx * range - px * farHalf, ox + dx * range};
+            double[] ys = {oy, oy + dy * range + py * farHalf, oy + dy * range - py * farHalf, oy + dy * range};
+            double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+            for (int i = 0; i < 4; i++) {
+                minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+                minY = Math.min(minY, ys[i]); maxY = Math.max(maxY, ys[i]);
+            }
+            int gx0 = (int) Math.floor((minX - 4) / BEAM_PX), gx1 = (int) Math.ceil((maxX + 4) / BEAM_PX);
+            int gy0 = (int) Math.floor((minY - 4) / BEAM_PX), gy1 = (int) Math.ceil((maxY + 4) / BEAM_PX);
+
+            for (int gy = gy0; gy <= gy1; gy++) {
+                for (int gx = gx0; gx <= gx1; gx++) {
+                    double cx = gx * BEAM_PX + BEAM_PX / 2.0, cy = gy * BEAM_PX + BEAM_PX / 2.0;
+                    double rx = cx - ox, ry = cy - oy;
+                    double along = rx * dx + ry * dy;
+                    if (along < 1 || along > range) continue;
+                    double across = rx * px + ry * py;
+                    double half = nearHalf + (farHalf - nearHalf) * (along / range);
+                    double t = across / half;
+                    if (t < -1 || t > 1) continue;
+                    int ri = (int) Math.round((t + 1) / 2 * rays);
+                    double dist = Math.hypot(rx, ry);
+                    double stop = reach[ri] * rayLen[ri];
+                    if (dist > stop) continue;                              // blocked by a wall / building
+
+                    double f = 1.0 - along / range;
+                    double core = 1.0 - t * t;
+                    double v = Math.pow(f, 1.15) * (0.30 + 0.70 * core);
+                    if (along < 22) v += (1.0 - along / 22.0) * 0.45;       // hot lens flare at the torch
+                    if (reach[ri] < 1.0 && dist > stop - 18) v += 0.30 * (1.0 - (stop - dist) / 18.0) * (0.4 + 0.6 * core);   // pooling on the wall it hits
+                    double thr = (BAYER4[gy & 3][gx & 3] + 0.5) / 16.0;     // ordered dither
+                    int lvl = (int) Math.floor(Math.min(1.0, v) * 4.0 + thr);
+                    if (lvl <= 0) continue;
+                    g.setColor(pal[Math.min(4, lvl)]);
+                    g.fillRect(gx * BEAM_PX, gy * BEAM_PX, BEAM_PX, BEAM_PX);
+                }
+            }
+
+            long ms = System.currentTimeMillis();
+            for (int k = 0; k < 7; k++) {                                   // dust specks drifting through the light
+                double p = ((ms / 5200.0) + k * 0.143) % 1.0;
+                double along = 14 + p * (range - 20);
+                double side = Math.sin(ms / 900.0 + k * 2.1) * (0.55 * (nearHalf + (farHalf - nearHalf) * along / range));
+                double sx = ox + dx * along + px * side, sy = oy + dy * along + py * side;
+                if (blockable && lightReach(ox, oy, sx, sy) < 1.0) continue;
+                int a = (int) Math.round(170 * Math.min(1.0, lamp) * Math.sin(p * Math.PI));
+                g.setColor(new Color(255, 250, 220, Math.max(0, Math.min(255, a))));
+                g.fillRect((int) Math.floor(sx / 2) * 2, (int) Math.floor(sy / 2) * 2, 2, 2);
+            }
+        }
+
         // ---------- SOUND (generated in code - no audio files needed; press M to mute) ----------
         private boolean soundOn = !Settings.muted, soundBroken = false;
         private static final float SFX_RATE = 22050f;
@@ -6845,6 +7419,7 @@ public class Program {
                 scene.scale(scale, scale);
                 scene.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
                 scene.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                scene.clipRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);                 // nothing (trucks, cars, rain) may spill into the black bars
                 if (System.nanoTime() < shakeUntilNanos) {                       // screen shake (someone died)
                     double k = (shakeUntilNanos - System.nanoTime()) / 450_000_000.0;
                     scene.translate((Math.random() - 0.5) * 9 * k, (Math.random() - 0.5) * 9 * k);
@@ -6853,6 +7428,7 @@ public class Program {
                 if (talkTarget != null) renderTalkPanel(scene);
                 if (summaryOpen) renderSummary(scene);
                 if (decisionCard != null) renderDecision(scene);
+                if (callMenuOpen) renderCallMenu(scene);
                 if (pauseMenuOpen) renderPauseMenu(scene);
                 if (endScreenOpen) renderEndScreen(scene);
             } finally {
@@ -6874,6 +7450,9 @@ public class Program {
                 if (hirePanelOpen) renderHirePanel(g);
                 return;
             }
+            final Graphics2D screenG = g;                 // the HUD, cards and notices stay on the screen...
+            g = (Graphics2D) screenG.create();            // ...while the shelter itself is drawn through the follow camera
+            applyCamera(g);
             if (insideBuilding != null) {
                 int ward = currentWard();
                 BufferedImage ownArt = currentFloor > 1 ? interiorUpperBg2Image : interiorBg2Image;
@@ -6901,6 +7480,11 @@ public class Program {
                 for (DoctorData doc : doctors) {
                     if (doc.isInside && doc.floor == currentFloor && doc.ward == ward) {
                         renderDoctor(g, (int) doc.posX, (int) doc.currentY, "Dr. " + nameOf(doc), doc);
+                    }
+                }
+                for (GuardData gd : guards) {
+                    if (gd.isInside && !gd.inStorage && gd.floor == currentFloor && gd.ward == ward) {
+                        renderGuardian(g, (int) gd.posX, (int) gd.currentY, nameOf(gd), gd);
                     }
                 }
                 renderCanteenFront(g);
@@ -6946,7 +7530,7 @@ public class Program {
                     }
                 }
                 for (GuardData gData : guards) {
-                    if (gData.inStorage) continue;   // inside building 3
+                    if (gData.inStorage || gData.isInside) continue;   // inside building 3 / inside a ward
                     renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
                 }
                 renderOverseer(g, overseerX, overseerY);
@@ -6961,9 +7545,54 @@ public class Program {
                 }
             }
             renderInteractionPrompt(g);
+            renderPopTexts(g);
+            g.dispose();
+            g = screenG;
             renderHud(g);
             renderOverlays(g);
             if (hirePanelOpen) renderHirePanel(g);
+        }
+
+        // ---------- FOLLOW CAMERA (zoomed in, outside and inside) ----------
+        private static final double[] ZOOM_LEVELS = {1.0, 1.4, 1.8, 2.3};
+        private static int zoomIndex = 2;
+        private double camX = 0, camY = 0;
+        private long camLastNanos = 0L;
+        private String camKey = "";
+
+        private double zoom() { return ZOOM_LEVELS[zoomIndex]; }
+
+        private void cycleZoom() {
+            zoomIndex = (zoomIndex + 1) % ZOOM_LEVELS.length;
+            camLastNanos = 0L;
+            String msg = zoomIndex == 0 ? "Camera: whole map (Z to zoom in)" : "Camera: zoom x" + ZOOM_LEVELS[zoomIndex] + " (Z to change)";
+            currentEvent = msg;
+            addNotice(msg, new Color(163, 188, 196));
+        }
+
+        /** Zooms on the overseer: the view glides after them and stops at the edge of the map; it snaps when they step through a door or stairs. */
+        private void applyCamera(Graphics2D g) {
+            double z = zoom();
+            if (z <= 1.001) return;
+            double vw = WORLD_WIDTH / z, vh = WORLD_HEIGHT / z;
+            double tx = overseerX + PLAYER_WIDTH / 2.0, ty = overseerY + PLAYER_HEIGHT / 2.0 - 14;
+            double goalX = Math.max(0, Math.min(WORLD_WIDTH - vw, tx - vw / 2));
+            double goalY = Math.max(0, Math.min(WORLD_HEIGHT - vh, ty - vh / 2));
+            long now = System.nanoTime();
+            String key = insideBuilding + "/" + currentFloor;
+            if (camLastNanos == 0L || !key.equals(camKey) || Math.abs(goalX - camX) > 400 || Math.abs(goalY - camY) > 300) {
+                camX = goalX;
+                camY = goalY;
+            } else {
+                double dt = Math.min(0.1, (now - camLastNanos) / 1e9);
+                double k = 1 - Math.exp(-dt * 7.0);
+                camX += (goalX - camX) * k;
+                camY += (goalY - camY) * k;
+            }
+            camKey = key;
+            camLastNanos = now;
+            g.translate(-Math.round(camX * z), -Math.round(camY * z));
+            g.scale(z, z);
         }
 
         /** The trees around the grounds (painted into the background) sway in the wind: thin slices of the picture are shifted sideways. */
@@ -7008,7 +7637,7 @@ public class Program {
         private void swayArea(Graphics2D g, int x0, int y0, int x1, int y1, double t, double amp) {
             double kx = mapBgImage.getWidth() / (double) WORLD_WIDTH, ky = mapBgImage.getHeight() / (double) WORLD_HEIGHT;
             java.awt.Shape oldClip = g.getClip();
-            g.setClip(x0, y0, x1 - x0, y1 - y0);
+            g.clipRect(x0, y0, x1 - x0, y1 - y0);
             for (int y = y0; y < y1; y += 3) {
                 int dx = (int) Math.round(Math.sin(t * 1.7 + y * 0.03 + x0 * 0.013) * amp
                         + Math.sin(t * 2.9 + y * 0.071) * amp * 0.35);
@@ -7299,7 +7928,6 @@ public class Program {
 
         private void renderOverlays(Graphics2D g) {
             renderContagionHud(g);
-            renderPopTexts(g);
             renderGoalsCard(g);
             renderTutorial(g);
             renderNotices(g);
@@ -7328,9 +7956,10 @@ public class Program {
             int leftW = gateLeafLeft.getWidth(), rightW = gateLeafRight.getWidth();
             int slide = Math.round((leftW + 2) * Math.max(0f, Math.min(1f, gateOpen)));
             java.awt.Shape oldClip = g.getClip();
-            g.setClip(GateArt.X, GATE_DRAW_Y, leftW, GATE_DRAW_HEIGHT);
+            g.clipRect(GateArt.X, GATE_DRAW_Y, leftW, GATE_DRAW_HEIGHT);
             g.drawImage(gateLeafLeft, GateArt.X - slide, GATE_DRAW_Y, null);
-            g.setClip(GateArt.X + leftW, GATE_DRAW_Y, rightW, GATE_DRAW_HEIGHT);
+            g.setClip(oldClip);
+            g.clipRect(GateArt.X + leftW, GATE_DRAW_Y, rightW, GATE_DRAW_HEIGHT);
             g.drawImage(gateLeafRight, GateArt.X + leftW + slide, GATE_DRAW_Y, null);
             g.setClip(oldClip);
         }
@@ -7377,7 +8006,7 @@ public class Program {
             double playerX = overseerX + PLAYER_WIDTH / 2.0;
             double playerY = overseerY + PLAYER_HEIGHT / 2.0;
             for (GuardData guard : guards) {
-                if (guard.inStorage) continue;
+                if (guard.inStorage || guard.isInside) continue;
                 double dx = Math.cos(guard.flashlightAngle);
                 double dy = Math.sin(guard.flashlightAngle);
                 double[] origin = guardBeamOrigin(guard);
@@ -7494,9 +8123,8 @@ public class Program {
                 lighting.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
                 lighting.setColor(new Color(255, 229, 133, 125));            // only the guards' flashlights still work
                 for (GuardData guard : guards) {
-                    if (guard.inStorage) continue;
-                    double[] origin = guardBeamOrigin(guard);
-                    lighting.fillPolygon(beamPolygon(origin[0], origin[1], Math.cos(guard.flashlightAngle), Math.sin(guard.flashlightAngle)));
+                    if (guard.inStorage || guard.isInside) continue;
+                    renderPixelBeam(lighting, guard, 1.0);
                 }
                 lighting.dispose();
                 return;
@@ -7516,28 +8144,19 @@ public class Program {
                 double direction = car.movingRight ? 1.0 : -1.0;
                 double frontX = car.movingRight ? car.x + car.width : car.x;
                 double centerY = car.laneY + ROAD_CAR_HEIGHT / 2.0;
-                int[] xs = {(int) frontX, (int) (frontX + direction * 128),
-                        (int) (frontX + direction * 128), (int) frontX};
-                int[] ys = {(int) (centerY - 8), (int) (centerY - 29),
-                        (int) (centerY + 29), (int) (centerY + 8)};
-                lighting.fillPolygon(xs, ys, 4);
+                renderPixelCone(lighting, frontX, centerY, direction, 0.0, 128, 8, 30, lamp, false);   // pixel-art headlight beam
             }
 
             for (GuardData guard : guards) {
-                if (guard.inStorage) continue;
-                double dx = Math.cos(guard.flashlightAngle);
-                double dy = Math.sin(guard.flashlightAngle);
-                double[] origin = guardBeamOrigin(guard);
-                double originX = origin[0];
-                double originY = origin[1];
-                lighting.fillPolygon(beamPolygon(originX, originY, dx, dy));       // cut short by walls and buildings
+                if (guard.inStorage || guard.isInside) continue;
+                renderPixelBeam(lighting, guard, lamp);
             }
 
             for (RoadTrafficCar car : roadTraffic) {
                 int lampX = (int) Math.round(car.movingRight ? car.x + car.width - 6 : car.x + 1);
                 lighting.setColor(new Color(255, 246, 190, (int) Math.round(235 * lamp)));
-                lighting.fillOval(lampX, car.laneY + 10, 5, 8);
-                lighting.fillOval(lampX, car.laneY + ROAD_CAR_HEIGHT - 18, 5, 8);
+                lighting.fillRect(lampX, car.laneY + 11, 4, 6);
+                lighting.fillRect(lampX, car.laneY + ROAD_CAR_HEIGHT - 17, 4, 6);
                 lighting.setColor(new Color(255, 229, 133, (int) Math.round(105 * lamp)));
             }
             lighting.dispose();
@@ -8058,8 +8677,8 @@ public class Program {
                 n = 0;
                 for (GuardData gd : guards) {
                     String k = "guard." + n + ".";
-                    put(pr, k + "x", (gd.inStorage || gd.carrying) ? TRASH_DOOR_X : gd.posX);
-                    put(pr, k + "y", (gd.inStorage || gd.carrying) ? TRASH_DOOR_Y : gd.currentY);
+                    put(pr, k + "x", (gd.inStorage || gd.carrying) ? TRASH_DOOR_X : gd.isInside ? (gd.ward == 1 ? door2X : door1X) : gd.posX);
+                    put(pr, k + "y", (gd.inStorage || gd.carrying) ? TRASH_DOOR_Y : gd.isInside ? door1Y + 30f : gd.currentY);
                     put(pr, k + "angle", gd.flashlightAngle);
                     put(pr, k + "duty", gd.duty);
                     put(pr, k + "name", nameOf(gd));
@@ -8350,7 +8969,7 @@ public class Program {
                     (double) widthSource.getHeight()));
             int spriteLeft = overseerX + PLAYER_WIDTH / 2 - spriteWidth / 2;
             int spriteTop = overseerY + PLAYER_HEIGHT - OVERSEER_DRAW_HEIGHT;
-            int minimumPromptY = insideBuilding == null ? 208 : 104;
+            int minimumPromptY = 24;
             int boxX = overseerX + PLAYER_WIDTH / 2 - width / 2;
             int boxY = spriteTop - height - 12;
             if (boxY < minimumPromptY) {
