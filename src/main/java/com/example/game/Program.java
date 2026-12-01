@@ -259,7 +259,7 @@ public class Program {
                 "Stairs: UP on the left, DOWN on the right (E). Use the EXIT at the bottom of the ground floor to go back out.",
                 "A patient fell sick! Doctors go by themselves. Press 4 to call one to where you stand, press 4 again to send her back.",
                 "Press 1 for rations, 2 for medicine. Trucks fill the STORAGE ROOM - carry stock to the supply line (A at the terminal).",
-                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands by the small building (E), then press F on puddles and leaves.",
+                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands next to the trash yard (E), then press F on puddles and leaves.",
                 "Press 5 to call every patient back to their room.",
                 "Press H to hire a Doctor or Guard. It costs credits, and credits are tight! ESC closes the menu.",
                 "Building 3 is the storage room. Walk to its door and press E.",
@@ -2621,8 +2621,8 @@ public class Program {
         private static final float TOOL_REACH = 62f;
         private static final long TOOL_COOLDOWN_MILLIS = 380L;
         private static final long PUDDLE_DRY_MILLIS = 150_000L;
-        // tool stands out in the yard, right beside the small buildings (feet position): walk up and press E to pick the tool up / put it back
-        private static final float[][] TOOL_STANDS = {{322f, 442f}, {368f, 442f}};
+        // tool stands out in the yard, right next to the waste yard / trash place (feet position): walk up and press E to pick the tool up / put it back
+        private static final float[][] TOOL_STANDS = {{894f, 458f}, {924f, 458f}};
         private static final int RAIN_DROPS = 150;
         private static final Color[] LEAF_COLORS = {new Color(214, 120, 40), new Color(190, 60, 40),
                 new Color(222, 176, 52), new Color(150, 98, 46), new Color(120, 150, 52)};
@@ -2787,11 +2787,15 @@ public class Program {
         }
 
         private int nearbyToolStand(Rectangle bounds) {
+            int best = -1;
+            double bestDist = Double.MAX_VALUE;
             for (int i = 0; i < TOOL_STANDS.length; i++) {
                 Rectangle zone = new Rectangle((int) TOOL_STANDS[i][0] - 34, (int) TOOL_STANDS[i][1] - 40, 68, 54);
-                if (bounds.intersects(zone)) return i;
+                if (!bounds.intersects(zone)) continue;
+                double d = Math.abs(bounds.getCenterX() - TOOL_STANDS[i][0]);      // the stands are close together: pick the nearest one
+                if (d < bestDist) { bestDist = d; best = i; }
             }
-            return -1;
+            return best;
         }
 
         private void toggleTool(int tool) {
@@ -6579,6 +6583,91 @@ public class Program {
             return poly;
         }
 
+        // ---------- PIXELATED FLASHLIGHT BEAMS ----------
+        private static final int BEAM_PX = 3;                 // one "pixel" of light in world px (2 = finer, 4 = chunkier)
+        private static final double BEAM_RANGE = 150.0;       // same as isOverseerInGuardLight()
+        private static final int[][] BAYER4 = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+        private static final int[] BEAM_ALPHA = {0, 30, 56, 84, 116};   // 5 light levels, like palette steps
+
+        /** Pixel-art flashlight: banded + ordered-dithered cone, bright core, fades with distance, glows where it hits a wall. */
+        private void renderPixelBeam(Graphics2D g, GuardData guard, double lamp) {
+            double[] o = guardBeamOrigin(guard);
+            renderPixelCone(g, o[0], o[1], Math.cos(guard.flashlightAngle), Math.sin(guard.flashlightAngle), BEAM_RANGE, 6, 44, lamp, true);
+        }
+
+        /** Generic pixel-art light cone (guard torches, car headlights). blockable = walls / buildings stop the light. */
+        private void renderPixelCone(Graphics2D g, double ox, double oy, double dx, double dy, double range,
+                                     double nearHalf, double farHalf, double lamp, boolean blockable) {
+            double px = -dy, py = dx;
+            final int rays = 28;
+
+            double[] reach = new double[rays + 1];
+            double[] rayLen = new double[rays + 1];
+            for (int i = 0; i <= rays; i++) {
+                double t = -1.0 + 2.0 * i / rays;
+                double nx = ox + px * nearHalf * t, ny = oy + py * nearHalf * t;
+                double fx = ox + dx * range + px * farHalf * t, fy = oy + dy * range + py * farHalf * t;
+                reach[i] = blockable ? lightReach(nx, ny, fx, fy) : 1.0;
+                rayLen[i] = Math.hypot(fx - ox, fy - oy);
+            }
+
+            Color[] pal = new Color[BEAM_ALPHA.length];
+            for (int l = 1; l < pal.length; l++) {
+                int a = (int) Math.round(BEAM_ALPHA[l] * Math.min(1.0, lamp));
+                pal[l] = l == 4 ? new Color(255, 246, 200, a) : l == 3 ? new Color(255, 236, 150, a) : new Color(255, 224, 118, a);
+            }
+
+            double[] xs = {ox, ox + dx * range + px * farHalf, ox + dx * range - px * farHalf, ox + dx * range};
+            double[] ys = {oy, oy + dy * range + py * farHalf, oy + dy * range - py * farHalf, oy + dy * range};
+            double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+            for (int i = 0; i < 4; i++) {
+                minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+                minY = Math.min(minY, ys[i]); maxY = Math.max(maxY, ys[i]);
+            }
+            int gx0 = (int) Math.floor((minX - 4) / BEAM_PX), gx1 = (int) Math.ceil((maxX + 4) / BEAM_PX);
+            int gy0 = (int) Math.floor((minY - 4) / BEAM_PX), gy1 = (int) Math.ceil((maxY + 4) / BEAM_PX);
+
+            for (int gy = gy0; gy <= gy1; gy++) {
+                for (int gx = gx0; gx <= gx1; gx++) {
+                    double cx = gx * BEAM_PX + BEAM_PX / 2.0, cy = gy * BEAM_PX + BEAM_PX / 2.0;
+                    double rx = cx - ox, ry = cy - oy;
+                    double along = rx * dx + ry * dy;
+                    if (along < 1 || along > range) continue;
+                    double across = rx * px + ry * py;
+                    double half = nearHalf + (farHalf - nearHalf) * (along / range);
+                    double t = across / half;
+                    if (t < -1 || t > 1) continue;
+                    int ri = (int) Math.round((t + 1) / 2 * rays);
+                    double dist = Math.hypot(rx, ry);
+                    double stop = reach[ri] * rayLen[ri];
+                    if (dist > stop) continue;                              // blocked by a wall / building
+
+                    double f = 1.0 - along / range;
+                    double core = 1.0 - t * t;
+                    double v = Math.pow(f, 1.15) * (0.30 + 0.70 * core);
+                    if (along < 22) v += (1.0 - along / 22.0) * 0.45;       // hot lens flare at the torch
+                    if (reach[ri] < 1.0 && dist > stop - 18) v += 0.30 * (1.0 - (stop - dist) / 18.0) * (0.4 + 0.6 * core);   // pooling on the wall it hits
+                    double thr = (BAYER4[gy & 3][gx & 3] + 0.5) / 16.0;     // ordered dither
+                    int lvl = (int) Math.floor(Math.min(1.0, v) * 4.0 + thr);
+                    if (lvl <= 0) continue;
+                    g.setColor(pal[Math.min(4, lvl)]);
+                    g.fillRect(gx * BEAM_PX, gy * BEAM_PX, BEAM_PX, BEAM_PX);
+                }
+            }
+
+            long ms = System.currentTimeMillis();
+            for (int k = 0; k < 7; k++) {                                   // dust specks drifting through the light
+                double p = ((ms / 5200.0) + k * 0.143) % 1.0;
+                double along = 14 + p * (range - 20);
+                double side = Math.sin(ms / 900.0 + k * 2.1) * (0.55 * (nearHalf + (farHalf - nearHalf) * along / range));
+                double sx = ox + dx * along + px * side, sy = oy + dy * along + py * side;
+                if (blockable && lightReach(ox, oy, sx, sy) < 1.0) continue;
+                int a = (int) Math.round(170 * Math.min(1.0, lamp) * Math.sin(p * Math.PI));
+                g.setColor(new Color(255, 250, 220, Math.max(0, Math.min(255, a))));
+                g.fillRect((int) Math.floor(sx / 2) * 2, (int) Math.floor(sy / 2) * 2, 2, 2);
+            }
+        }
+
         // ---------- SOUND (generated in code - no audio files needed; press M to mute) ----------
         private boolean soundOn = !Settings.muted, soundBroken = false;
         private static final float SFX_RATE = 22050f;
@@ -7495,8 +7584,7 @@ public class Program {
                 lighting.setColor(new Color(255, 229, 133, 125));            // only the guards' flashlights still work
                 for (GuardData guard : guards) {
                     if (guard.inStorage) continue;
-                    double[] origin = guardBeamOrigin(guard);
-                    lighting.fillPolygon(beamPolygon(origin[0], origin[1], Math.cos(guard.flashlightAngle), Math.sin(guard.flashlightAngle)));
+                    renderPixelBeam(lighting, guard, 1.0);
                 }
                 lighting.dispose();
                 return;
@@ -7516,28 +7604,19 @@ public class Program {
                 double direction = car.movingRight ? 1.0 : -1.0;
                 double frontX = car.movingRight ? car.x + car.width : car.x;
                 double centerY = car.laneY + ROAD_CAR_HEIGHT / 2.0;
-                int[] xs = {(int) frontX, (int) (frontX + direction * 128),
-                        (int) (frontX + direction * 128), (int) frontX};
-                int[] ys = {(int) (centerY - 8), (int) (centerY - 29),
-                        (int) (centerY + 29), (int) (centerY + 8)};
-                lighting.fillPolygon(xs, ys, 4);
+                renderPixelCone(lighting, frontX, centerY, direction, 0.0, 128, 8, 30, lamp, false);   // pixel-art headlight beam
             }
 
             for (GuardData guard : guards) {
                 if (guard.inStorage) continue;
-                double dx = Math.cos(guard.flashlightAngle);
-                double dy = Math.sin(guard.flashlightAngle);
-                double[] origin = guardBeamOrigin(guard);
-                double originX = origin[0];
-                double originY = origin[1];
-                lighting.fillPolygon(beamPolygon(originX, originY, dx, dy));       // cut short by walls and buildings
+                renderPixelBeam(lighting, guard, lamp);
             }
 
             for (RoadTrafficCar car : roadTraffic) {
                 int lampX = (int) Math.round(car.movingRight ? car.x + car.width - 6 : car.x + 1);
                 lighting.setColor(new Color(255, 246, 190, (int) Math.round(235 * lamp)));
-                lighting.fillOval(lampX, car.laneY + 10, 5, 8);
-                lighting.fillOval(lampX, car.laneY + ROAD_CAR_HEIGHT - 18, 5, 8);
+                lighting.fillRect(lampX, car.laneY + 11, 4, 6);
+                lighting.fillRect(lampX, car.laneY + ROAD_CAR_HEIGHT - 17, 4, 6);
                 lighting.setColor(new Color(255, 229, 133, (int) Math.round(105 * lamp)));
             }
             lighting.dispose();
