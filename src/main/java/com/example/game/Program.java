@@ -4923,39 +4923,61 @@ public class Program {
             guardAfterMove(g, sx, sy, si, sf);
         }
 
+        private int freeDoctorCount() {
+            int n = 0;
+            for (DoctorData d : doctors) if (d.state == 3 || (d.treatStartMillis == 0L && !d.entering && !d.sendInside)) n++;
+            return n;
+        }
+
+        private int freeGuardCount() {
+            int n = 0;
+            for (GuardData g : guards) if (g.taskState == 10 || ((g.taskState == 0 || g.taskState == 8 || g.taskState == 9) && !g.inStorage && !g.entering && g.escortTarget == null)) n++;
+            return n;
+        }
+
         private void renderCallMenu(Graphics2D g) {
-            if (System.currentTimeMillis() - callMenuSince > 9000L) { callMenuOpen = false; return; }
-            int w = 380, h = 118, x = (WORLD_WIDTH - w) / 2, y = 64;
-            g.setColor(new Color(10, 20, 28, 232));
-            g.fillRoundRect(x, y, w, h, 14, 14);
+            if (System.currentTimeMillis() - callMenuSince > 15000L) { callMenuOpen = false; return; }
+            int w = 520, h = 168, x = (WORLD_WIDTH - w) / 2, y = (WORLD_HEIGHT - h) / 2 - 40;
+            g.setColor(new Color(0, 0, 0, 90));
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+            g.setColor(new Color(10, 20, 28, 240));
+            g.fillRoundRect(x, y, w, h, 16, 16);
             g.setColor(new Color(244, 153, 75));
-            g.drawRoundRect(x, y, w, h, 14, 14);
-            g.setFont(new Font("SansSerif", Font.BOLD, 12));
-            g.setColor(new Color(244, 153, 75));
-            g.drawString("WHO DO YOU WANT?", x + 18, y + 24);
+            g.setStroke(new BasicStroke(2f));
+            g.drawRoundRect(x, y, w, h, 16, 16);
+            g.setStroke(new BasicStroke(1f));
+            g.setFont(new Font("SansSerif", Font.BOLD, 15));
+            g.drawString("WHO DO YOU WANT TO CALL?", x + 22, y + 32);
             boolean docOut = false;
             for (DoctorData d : doctors) if (d.state == 3) docOut = true;
-            String[] labels = {docOut ? "Send doctor back" : "Call a doctor", calledGuard() != null ? "Send guard back" : "Call a guard"};
-            String[] subs = {"Heals sick residents", "Stops runaways"};
+            boolean guardOut = calledGuard() != null;
+            String[] labels = {docOut ? "Send doctor back" : "Call a doctor", guardOut ? "Send guard back" : "Call a guard"};
+            String[] subs = {"Heals sick residents", "Stops runaways, stays by you"};
+            int[] free = {freeDoctorCount(), freeGuardCount()};
+            boolean[] out = {docOut, guardOut};
             for (int i = 0; i < 2; i++) {
-                int bx = x + 16 + i * 176;
-                g.setColor(new Color(28, 46, 62, 240));
-                g.fillRoundRect(bx, y + 36, 168, 56, 10, 10);
-                g.setColor(new Color(86, 112, 126, 220));
-                g.drawRoundRect(bx, y + 36, 168, 56, 10, 10);
-                g.setFont(new Font("SansSerif", Font.BOLD, 20));
+                int bx = x + 20 + i * 250;
+                g.setColor(new Color(28, 46, 62, 245));
+                g.fillRoundRect(bx, y + 48, 230, 82, 12, 12);
+                g.setColor(new Color(244, 153, 75, 190));
+                g.drawRoundRect(bx, y + 48, 230, 82, 12, 12);
+                g.setFont(new Font("SansSerif", Font.BOLD, 34));
                 g.setColor(new Color(244, 153, 75));
-                g.drawString(String.valueOf(i + 1), bx + 12, y + 70);
-                g.setFont(new Font("SansSerif", Font.BOLD, 13));
+                g.drawString(String.valueOf(i + 1), bx + 16, y + 102);
+                g.setFont(new Font("SansSerif", Font.BOLD, 16));
                 g.setColor(new Color(244, 244, 236));
-                g.drawString(labels[i], bx + 36, y + 58);
-                g.setFont(new Font("SansSerif", Font.PLAIN, 10));
+                g.drawString(labels[i], bx + 56, y + 80);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 12));
                 g.setColor(new Color(163, 188, 196));
-                g.drawString(subs[i], bx + 36, y + 74);
+                g.drawString(subs[i], bx + 56, y + 98);
+                g.setFont(new Font("SansSerif", Font.BOLD, 12));
+                boolean any = free[i] > 0;
+                g.setColor(out[i] ? new Color(132, 207, 228) : any ? new Color(132, 214, 165) : new Color(238, 128, 118));
+                g.drawString(out[i] ? "on the way / with you" : any ? free[i] + " available" : "all busy right now", bx + 56, y + 118);
             }
-            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setFont(new Font("SansSerif", Font.BOLD, 12));
             g.setColor(new Color(151, 177, 188));
-            g.drawString("PRESS  1  OR  2        4 / ESC  CANCEL", x + 18, y + h - 10);
+            g.drawString("PRESS  1  OR  2          4 / ESC  CANCEL", x + 22, y + h - 14);
         }
 
         /** Facing + walk animation after a guard moved (ignores the instant hops through doors and stairs). */
@@ -9085,7 +9107,7 @@ public class Program {
             g.setFont(new Font("SansSerif", Font.BOLD, 10));
             g.setColor(new Color(151, 177, 188));
             g.drawString("PLAY", 39, playY + 19);
-            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 DOC · 5 RECALL · H HIRE · I ISOLATE · K MASKS · BKSP PAUSE";
+            String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL · 5 RECALL · H HIRE · I ISOLATE · K MASKS · BKSP PAUSE";
             drawFittedString(g, controlSummary, 72, playY + 19, 380,
                     new Font("SansSerif", Font.PLAIN, 9));
             String displayMode = Game.config().graphics().getDisplayMode() == DisplayMode.FULLSCREEN
