@@ -1826,6 +1826,7 @@ public class Program {
             String name = "";            // see nameOf(): handed out lazily from NPC_NAMES
             String likes = "";           // see likesOf()
             long chatCooldownUntil = 0L; // patients enjoy a chat only now and then
+            long doorHideUntil = 0L;     // stepping out of a ward door: the door animation draws them until then
         }
 
         private static class NavAgent {
@@ -4686,6 +4687,7 @@ public class Program {
 
             switch (portal) {
                 case PORTAL_DOOR_IN:
+                    addDoorEvent(a, targetWard, true, a.posX, a.currentY);
                     a.isInside = true;
                     a.ward = targetWard;
                     a.floor = 1;
@@ -4708,6 +4710,9 @@ public class Program {
                     a.posX = a.ward == 1 ? door2X : door1X;
                     a.currentY = door1Y + 30;
                     resetNav(nav);
+                    addDoorEvent(a, a.ward == 1 ? 1 : 0, false, a.posX, a.currentY);
+                    a.doorHideUntil = System.currentTimeMillis() + WARD_DOOR_MILLIS;
+                    nav.holdUntilMillis = a.doorHideUntil;
                     return false;
                 default:
                     return true;
@@ -4721,6 +4726,92 @@ public class Program {
         private static final long STORAGE_COLLECT_MILLIS = 4500L;
         private static final long DOOR_ANIM_MILLIS = 1500L;
         private static final Rectangle STORAGE_DOOR = new Rectangle(599, 266, 25, 26);     // the doorway of building 3 in the map art (the guard waits on the steps below it)
+
+        /** Door leaf swinging back to show a warm lit doorway, with light spilling onto the steps. open: 0 = shut, 1 = wide open. */
+        private void drawDoorOpening(Graphics2D g, Rectangle d, double open) {
+            if (open <= 0.01) return;
+            g.setColor(new Color(40, 30, 24));                                       // dark opening with warm light inside
+            g.fillRect(d.x, d.y, d.width, d.height);
+            g.setPaint(new GradientPaint(0, d.y, new Color(255, 214, 120, 230), 0, d.y + d.height, new Color(255, 170, 70, 200)));
+            g.fillRect(d.x + 2, d.y + 2, d.width - 4, (int) ((d.height - 2) * open));
+            g.setColor(new Color(255, 214, 120, (int) (70 * open)));                 // light spilling out onto the steps
+            g.fillPolygon(new int[]{d.x + 2, d.x + d.width - 2, d.x + d.width + 16, d.x - 14},
+                    new int[]{d.y + d.height, d.y + d.height, d.y + d.height + 26, d.y + d.height + 26}, 4);
+            int leaf = 3 + (int) Math.round((1 - open) * (d.width - 5));            // the door leaf swings back on its hinge
+            g.setColor(new Color(176, 184, 198));
+            g.fillRect(d.x, d.y, leaf, d.height);
+            g.setColor(new Color(36, 44, 58));
+            g.fillRect(d.x + leaf - 1, d.y, 1, d.height);
+        }
+
+        // ---------- ward doors: everyone who walks into / out of building 1 or 2 now uses the door visibly ----------
+        private static final long WARD_DOOR_MILLIS = 1200L;
+        private static final Rectangle[] WARD_DOORS = {new Rectangle(195, 266, 25, 26), new Rectangle(396, 266, 25, 26)};
+
+        private static class DoorEvent {
+            NavActor actor;
+            int ward;
+            boolean enter;
+            long start;
+            float x, y;           // where he stands on the pavement in front of the door
+        }
+        private final List<DoorEvent> doorEvents = new CopyOnWriteArrayList<>();
+
+        private void addDoorEvent(NavActor a, int ward, boolean enter, float x, float y) {
+            DoorEvent e = new DoorEvent();
+            e.actor = a;
+            e.ward = ward;
+            e.enter = enter;
+            e.start = System.currentTimeMillis();
+            e.x = x;
+            e.y = y;
+            doorEvents.add(e);
+            if (doorEvents.size() > 24) doorEvents.remove(0);
+        }
+
+        private double doorEventOpen(DoorEvent e) {
+            double p = Math.min(1.0, (System.currentTimeMillis() - e.start) / (double) WARD_DOOR_MILLIS);
+            return e.enter
+                    ? (p < 0.45 ? 0.0 : p < 0.65 ? (p - 0.45) / 0.2 : p > 0.88 ? (1 - p) / 0.12 : 1.0)
+                    : (p < 0.1 ? p / 0.1 : p < 0.5 ? 1.0 : p < 0.72 ? (0.72 - p) / 0.22 : 0.0);
+        }
+
+        private void renderWardDoors(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            doorEvents.removeIf(e -> now - e.start > WARD_DOOR_MILLIS + 50);
+            double[] open = new double[2];
+            for (DoorEvent e : doorEvents) open[e.ward] = Math.max(open[e.ward], doorEventOpen(e));
+            for (int w = 0; w < 2; w++) drawDoorOpening(g, WARD_DOORS[w], open[w]);
+        }
+
+        /** The people on the steps: walking up into the door (fading into it) or coming out of it and down to the pavement. */
+        private void renderDoorGhosts(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            for (DoorEvent e : doorEvents) {
+                double p = Math.min(1.0, (now - e.start) / (double) WARD_DOOR_MILLIS);
+                double walk = e.enter ? Math.min(1.0, p / 0.65) : 1.0 - Math.max(0.0, Math.min(1.0, (p - 0.2) / 0.8));
+                double alpha = e.enter ? 1.0 - Math.max(0.0, Math.min(1.0, (p - 0.5) / 0.2)) : Math.max(0.0, Math.min(1.0, (p - 0.08) / 0.2));
+                double rise = (e.y + PLAYER_HEIGHT) - (WARD_DOORS[e.ward].y + WARD_DOORS[e.ward].height);
+                Graphics2D gg = (Graphics2D) g.create();
+                gg.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (float) Math.max(0.0, Math.min(1.0, alpha))));
+                gg.translate(0, -walk * rise);
+                int x = (int) e.x, y = (int) e.y;
+                NavActor a = e.actor;
+                if (a instanceof PatientData) {
+                    PatientData pd = (PatientData) a;
+                    renderPatientWithSpriteAndHealth(gg, x, y, nameOf(pd), pd.need, pd.hp, pd.isFemale, pd);
+                } else if (a instanceof DoctorData) {
+                    renderDoctor(gg, x, y, "Dr. " + nameOf(a), (DoctorData) a);
+                } else if (a instanceof GuardData) {
+                    renderGuardian(gg, x, y, nameOf(a), (GuardData) a);
+                }
+                gg.dispose();
+            }
+        }
+
+        private boolean hiddenAtDoor(NavActor a) {
+            return a.doorHideUntil != 0L && System.currentTimeMillis() < a.doorHideUntil;
+        }
 
         /** The storage room door: swings open for a guard going in or out, spills warm light, and shows a bagging progress bar while he is inside. */
         private void renderStorageDoor(Graphics2D g) {
@@ -4741,20 +4832,7 @@ public class Program {
                 }
             }
             Rectangle d = STORAGE_DOOR;
-            if (open > 0.01) {
-                g.setColor(new Color(40, 30, 24));                                       // dark opening with warm light inside
-                g.fillRect(d.x, d.y, d.width, d.height);
-                g.setPaint(new GradientPaint(0, d.y, new Color(255, 214, 120, 230), 0, d.y + d.height, new Color(255, 170, 70, 200)));
-                g.fillRect(d.x + 2, d.y + 2, d.width - 4, (int) ((d.height - 2) * open));
-                g.setColor(new Color(255, 214, 120, (int) (70 * open)));                 // light spilling out onto the steps
-                g.fillPolygon(new int[]{d.x + 2, d.x + d.width - 2, d.x + d.width + 16, d.x - 14},
-                        new int[]{d.y + d.height, d.y + d.height, d.y + d.height + 26, d.y + d.height + 26}, 4);
-                int leaf = 3 + (int) Math.round((1 - open) * (d.width - 5));            // the door leaf swings back on its hinge
-                g.setColor(new Color(176, 184, 198));
-                g.fillRect(d.x, d.y, leaf, d.height);
-                g.setColor(new Color(36, 44, 58));
-                g.fillRect(d.x + leaf - 1, d.y, 1, d.height);
-            }
+            drawDoorOpening(g, d, open);
             if (inside) {                                                                // door shut, light under it, bagging bar above
                 boolean flick = (now / 140) % 5 != 0;
                 if (flick) {
@@ -7718,7 +7796,7 @@ public class Program {
                 renderToolStands(g);
 
                 for (PatientData p : patients) {
-                    if (!p.isInside) {
+                    if (!p.isInside && !hiddenAtDoor(p)) {
                         renderPatientWithSpriteAndHealth(g, (int) p.posX, (int) p.currentY, nameOf(p), p.need, p.hp, p.isFemale, p);
                     }
                 }
@@ -7729,16 +7807,18 @@ public class Program {
                     }
                 }
                 for (DoctorData d : doctors) {
-                    if (!d.isInside) {
+                    if (!d.isInside && !hiddenAtDoor(d)) {
                         renderDoctor(g, (int) d.posX, (int) d.currentY, "Dr. " + nameOf(d), d);
                     }
                 }
                 renderStorageDoor(g);
+                renderWardDoors(g);
                 for (GuardData gData : guards) {
-                    if (gData.inStorage || gData.isInside) continue;   // inside building 3 / inside a ward
+                    if (gData.inStorage || gData.isInside || hiddenAtDoor(gData)) continue;   // inside building 3 / inside a ward / stepping out of a door
                     if (gData.doorPhase != 0) renderGuardDoorway(g, gData);
                     else renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
                 }
+                renderDoorGhosts(g);
                 renderOverseer(g, overseerX, overseerY);
                 renderHeldTool(g);
                 renderFallingLeaves(g);
