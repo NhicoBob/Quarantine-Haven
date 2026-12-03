@@ -1508,7 +1508,7 @@ public class Program {
             if (won) wonGrade = endGrade;
             if (endlessMode && !won) reason = "Your victory run lasted until Day " + day + ". " + reason;
             int best = readBestScore();
-            endNewBest = endScore > best;
+            endNewBest = endScore > best && !demoMode;
             bestScore = Math.max(best, endScore);
             if (endNewBest) writeBestScore(endScore);
             runWon = won;
@@ -1520,10 +1520,12 @@ public class Program {
             storagePanelOpen = false;
             talkTarget = null;
             skipSaveOnExit = true;                                // a finished run is not saved
-            try {
-                Files.deleteIfExists(savePath());
-            } catch (Exception ignored) {
-                // nothing to delete
+            if (!demoMode) {
+                try {
+                    Files.deleteIfExists(savePath());
+                } catch (Exception ignored) {
+                    // nothing to delete
+                }
             }
             endScreenOpen = true;
             currentEvent = won ? "SHELTER SECURED!" : endlessMode ? "RUN ENDED." : "SHELTER CLOSED.";
@@ -1531,6 +1533,7 @@ public class Program {
 
         /** The buttons on the end screen: a win also offers to keep playing. */
         private String[] endItems() {
+            if (demoMode) return new String[]{"RUN REPORT", "REPLAY DEMO", "MAIN MENU"};
             return runWon ? new String[]{"RUN REPORT", "CONTINUE PLAYING", "PLAY AGAIN", "MAIN MENU"} : new String[]{"RUN REPORT", "PLAY AGAIN", "MAIN MENU"};
         }
 
@@ -1573,6 +1576,7 @@ public class Program {
                     if (choice.equals("RUN REPORT")) endReportOpen = true;
                     else if (choice.equals("CONTINUE PLAYING")) continueEndless();
                     else if (choice.equals("PLAY AGAIN")) startNewGame();
+                    else if (choice.equals("REPLAY DEMO")) startDemo();
                     else goToMainMenu();
                     break;
                 }
@@ -2373,6 +2377,7 @@ public class Program {
             bindKey(KeyEvent.VK_2, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_2); else assignTaskToNearestStaff(2); });
             bindKey(KeyEvent.VK_3, e -> { if (!hirePanelOpen) assignTaskToNearestStaff(3); });
             bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) openCallMenu(); });
+            bindKey(KeyEvent.VK_PERIOD, e -> { if (demoMode && !hirePanelOpen && !storagePanelOpen) demoNextScene(); });
             bindKey(KeyEvent.VK_N, e -> { minimapOn = !minimapOn; tutZoomPressed = true; });
             bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
             bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
@@ -2431,6 +2436,7 @@ public class Program {
             nextRoadTrafficSpawn += ms;
             nextPedestrianSpawn += ms;
             tutorialStepStartMillis += ms;
+            demoLastMillis += ms;
             lastAutosaveMillis += ms;
             nextWeatherChangeMillis += ms;
             nextPuddleMillis += ms;
@@ -2559,7 +2565,7 @@ public class Program {
                     closePauseMenu();
                     break;
                 case 1:
-                    pauseMessage = saveGame() ? "Progress saved." : "Could not write the save file!";
+                    pauseMessage = saveGame() ? (demoMode ? "Demo mode - nothing is saved." : "Progress saved.") : "Could not write the save file!";
                     break;
                 case 2:
                     pauseSettingsOpen = true;
@@ -4310,6 +4316,7 @@ public class Program {
             updateMusic();
             if (pauseMenuOpen || endScreenOpen || cardOpen()) return;      // paused / run over / reading a card: the whole shelter is frozen
             unstickOverseer();
+            if (demoMode) updateDemo();
             if (talkTarget != null && (!talkableNow(talkTarget)
                     || !(patients.contains(talkTarget) || doctors.contains(talkTarget) || guards.contains(talkTarget) || receptionists.contains(talkTarget)))) {
                 closeTalk();                // they left, or the overseer walked away / changed floor
@@ -7835,9 +7842,202 @@ public class Program {
             g.dispose();
             g = screenG;
             renderHud(g);
+            if (demoMode) renderDemoCard(g);
             renderOverlays(g);
             if (minimapOn && !hirePanelOpen && !isStorageRoom()) renderMinimap(g);
             if (hirePanelOpen) renderHirePanel(g);
+        }
+
+        // ---------- DEMO MODE: a scripted showcase for presentations (own entry in the main menu, never touches the real save) ----------
+        private boolean demoMode = false;
+        private int demoScene = -1;
+        private long demoElapsedMillis = 0L, demoLastMillis = 0L;
+        private static final long DEMO_SCENE_MILLIS = 40_000L;
+        private static final String[] DEMO_TITLES = {"THE GROUNDS", "A RESIDENT FALLS SICK", "OUTBREAK", "A RUNAWAY", "TRASH RUN",
+                "NIGHT & BLACKOUT", "A HARD CHOICE", "THE RUN REPORT"};
+        private static final String[] DEMO_HINTS = {
+                "Zoomed camera, minimap, lamps, pedestrians. Walk around with W A S D.",
+                "Doctors respond by themselves - or press 4 then 1 to call one to you. Walk into a ward to see the door.",
+                "Sickness spreads. Masks help, and I moves a sick resident to the isolation ward.",
+                "A guard chases the runaway and escorts them back - even into the ward. Press 4 then 2 to call a guard yourself.",
+                "Watch the guard take the trash through the storage room door. Visit Jenny at the storage desk!",
+                "A storm knocks the power out: only the guards' flashlights light the grounds.",
+                "Dawn decisions always cost something. Pick with W / S then E.",
+                "Press E on RUN REPORT to see graphs of the whole run."};
+
+        public boolean isDemo() { return demoMode; }
+
+        /** Starts the presentation run: day 6, a lively shelter, nothing is saved. */
+        public synchronized void startDemo() {
+            demoMode = false;
+            resetToDayOne();
+            demoMode = true;
+            long now = System.currentTimeMillis();
+            skipSaveOnExit = true;
+            tutorialActive = false;
+            day = 6;
+            score = 1850;
+            currencyPoints = 1800;
+            food = 260; water = 250; medicine = 150; materials = 170; masks = 30; waste = 58;
+            storedStock[0] = 300; storedStock[1] = 300; storedStock[2] = 200; storedStock[3] = 160;
+            dischargedCount = 14;
+            lostCount = 1;
+            secondsRemaining = DAY_DURATION_SECONDS;
+            lastTickTime = now;
+            doctors.add(new DoctorData(260, 450, false, 1));
+            guards.add(new GuardData(420, 440));
+            for (GuardData gd : guards) gd.flashlightAngle = Math.PI / 2;
+            Random r = new Random(7);
+            for (int i = 0; i < 11; i++) {
+                PatientData pd = new PatientData(nextPatientId++, 230 + r.nextInt(520), 400 + r.nextInt(90), false, 1);
+                pd.arrivalDay = 2 + r.nextInt(5);
+                pd.needTimer = now;
+                patients.add(pd);
+            }
+            history.clear();
+            samples.clear();
+            int[][] hist = {{1, 0, 0, 0, 300, 320, 320, 160, 4}, {2, 2, 0, 1, 620, 300, 290, 150, 10}, {3, 3, 1, 2, 980, 280, 270, 120, 14},
+                    {4, 4, 0, 3, 1350, 290, 285, 135, 22}, {5, 5, 0, 1, 1700, 330, 300, 170, 28}};
+            for (int[] h : hist) history.add(h);
+            historyLastDay = 5;
+            for (int d = 1; d <= 5; d++) {
+                for (int t = 0; t < DAY_DURATION_SECONDS; t += 30) {
+                    int[] h = hist[d - 1];
+                    samples.add(new int[]{(d - 1) * DAY_DURATION_SECONDS + t, h[5] + t / 4 - 20, h[6] + t / 5 - 10, h[7] + t / 8 - 8, h[4] + t, h[8]});
+                }
+            }
+            rollDailyGoals();
+            currentEvent = "DEMO MODE - nothing here is saved. Press . for the next scene.";
+            addNotice("Demo mode started. Press . to jump to the next scene.", new Color(244, 153, 75));
+            demoScene = 0;
+            demoElapsedMillis = 0L;
+            demoLastMillis = now;
+        }
+
+        /** Back from the demo to the player's real game (or a fresh one when there is no save). */
+        public synchronized void leaveDemo() {
+            if (!demoMode) return;
+            demoMode = false;
+            demoScene = -1;
+            resetToDayOne();
+            skipSaveOnExit = false;
+            if (loadGame()) addNotice("Progress loaded - Day " + day + ".", new Color(132, 214, 165));
+            rollDailyGoals();
+        }
+
+        private void updateDemo() {
+            long now = System.currentTimeMillis();
+            if (demoScene < 0) return;
+            long dt = Math.min(250L, Math.max(0L, now - demoLastMillis));
+            demoLastMillis = now;
+            if (demoScene < DEMO_TITLES.length - 1) {
+                for (PatientData p : patients) if (p.hp < 18f) p.hp = 18f;                 // nobody dies in the middle of a presentation
+                int e = DAY_DURATION_SECONDS - secondsRemaining;
+                int maxE = demoScene < 5 ? (int) DUSK_START_SECONDS - 25 : DAY_DURATION_SECONDS - 25;
+                if (e > maxE) {
+                    secondsRemaining = DAY_DURATION_SECONDS - maxE;
+                    lastTickTime = now;
+                }
+                demoElapsedMillis += dt;
+                if (demoElapsedMillis >= DEMO_SCENE_MILLIS) demoNextScene();
+            }
+        }
+
+        private PatientData demoPick(boolean healthyOnly) {
+            List<PatientData> c = new ArrayList<>();
+            for (PatientData p : patients) {
+                if (p.leaving || p.arriving || p.escaping || p.escorted) continue;
+                if (healthyOnly && !p.need.equals("HEALTHY")) continue;
+                c.add(p);
+            }
+            return c.isEmpty() ? null : c.get(eventRandom.nextInt(c.size()));
+        }
+
+        private void demoNextScene() {
+            if (demoScene < 0 || demoScene >= DEMO_TITLES.length - 1 || endScreenOpen) return;
+            demoScene++;
+            demoElapsedMillis = 0L;
+            long now = System.currentTimeMillis();
+            switch (demoScene) {
+                case 1: {
+                    PatientData a = demoPick(true), b = null;
+                    if (a != null) { a.need = "SICK"; a.hp = 55f; a.needTimer = now; a.orderedToRoom = false; }
+                    for (PatientData p : patients) if (p != a && p.need.equals("HEALTHY") && !p.leaving && !p.arriving) { b = p; break; }
+                    if (b != null) { b.need = "SICK"; b.hp = 24f; b.needTimer = now; }
+                    if (a != null) addNotice(nameOf(a) + " has fallen sick!", new Color(240, 150, 110));
+                    if (b != null) addNotice(nameOf(b) + " is in a bad way!", new Color(240, 110, 100));
+                    break;
+                }
+                case 2: {
+                    PatientData from = null;
+                    for (PatientData p : patients) if (!p.need.equals("HEALTHY")) { from = p; break; }
+                    int n = 0;
+                    for (PatientData p : patients) {
+                        if (from == null || n >= 3) break;
+                        if (p != from && p.need.equals("HEALTHY") && !p.leaving && !p.arriving) { infect(p, from, now); n++; }
+                    }
+                    currentEvent = "An infection is spreading through the ward!";
+                    break;
+                }
+                case 3: {
+                    PatientData p = demoPick(true);
+                    if (p != null) {
+                        p.escaping = true;
+                        p.nextEscapeMillis = now + 120_000L;
+                        String msg = nameOf(p) + " is trying to sneak out through the gate!";
+                        currentEvent = msg;
+                        addNotice(msg, new Color(240, 150, 110));
+                        dispatchGuardToRunaway(p);
+                    }
+                    break;
+                }
+                case 4:
+                    stackedTrashCount += 2;
+                    waste = Math.max(waste, 62);
+                    assignTaskToNearestStaff(3);
+                    break;
+                case 5:
+                    skipDaylight();
+                    blackoutTonight = true;
+                    weather = WEATHER_RAIN;
+                    nextWeatherChangeMillis = now + 240_000L;
+                    nextPuddleMillis = now + 1000L;
+                    currentEvent = "Storm! The grid is down - only flashlights are lit.";
+                    break;
+                case 6: {
+                    EventCard c = buildEvent(3);
+                    if (c != null) openDecision(c);
+                    else fireRunawayEvent();
+                    break;
+                }
+                default: {
+                    finishRun(true, "Demo complete - the shelter held for the whole run.");
+                    endReportOpen = true;
+                    break;
+                }
+            }
+        }
+
+        private void renderDemoCard(Graphics2D g) {
+            if (demoScene < 0 || endScreenOpen) return;
+            int w = 400, h = 86, x = (WORLD_WIDTH - w) / 2, y = 206;
+            g.setColor(new Color(10, 20, 28, 232));
+            g.fillRoundRect(x, y, w, h, 12, 12);
+            g.setColor(new Color(244, 153, 75));
+            g.drawRoundRect(x, y, w, h, 12, 12);
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.drawString("DEMO MODE  -  SCENE " + (demoScene + 1) + " / " + DEMO_TITLES.length, x + 16, y + 20);
+            g.setFont(new Font("SansSerif", Font.BOLD, 15));
+            g.setColor(new Color(244, 244, 236));
+            g.drawString(DEMO_TITLES[demoScene], x + 16, y + 40);
+            g.setFont(new Font("SansSerif", Font.PLAIN, 11));
+            g.setColor(new Color(190, 206, 212));
+            List<String> lines = wrapText(g, DEMO_HINTS[demoScene], w - 32, g.getFont());
+            for (int i = 0; i < Math.min(2, lines.size()); i++) g.drawString(lines.get(i), x + 16, y + 56 + i * 14);
+            int left = demoScene < DEMO_TITLES.length - 1 ? (int) Math.max(0, (DEMO_SCENE_MILLIS - demoElapsedMillis) / 1000) : 0;
+            g.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g.setColor(new Color(151, 177, 188));
+            g.drawString(demoScene < DEMO_TITLES.length - 1 ? "NEXT IN " + left + "s   (PRESS . TO SKIP)" : "", x + w - 190, y + 20);
         }
 
         // ---------- MINIMAP (N toggles): where everyone is, since the camera only shows part of the grounds ----------
@@ -8801,11 +9001,19 @@ public class Program {
          * to day 1 - supplies, staff, patients, weather, tutorial and all.
          */
         public synchronized void startNewGame() {
-            try {
-                Files.deleteIfExists(savePath());
-            } catch (Exception ignored) {
-                // nothing to delete
+            if (!demoMode) {                               // a demo run never touches the real save
+                try {
+                    Files.deleteIfExists(savePath());
+                } catch (Exception ignored) {
+                    // nothing to delete
+                }
             }
+            demoMode = false;
+            demoScene = -1;
+            resetToDayOne();
+        }
+
+        private void resetToDayOne() {
             long now = System.currentTimeMillis();
             transitionStartNanos = 0L;
             transitionAction = null;
@@ -8931,6 +9139,7 @@ public class Program {
         }
 
         private synchronized boolean saveGame() {
+            if (demoMode) return true;                     // demo mode never writes a save
             try {
                 Properties pr = new Properties();
                 put(pr, "version", 1);

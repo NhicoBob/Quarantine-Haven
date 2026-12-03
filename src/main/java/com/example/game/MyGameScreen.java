@@ -28,7 +28,7 @@ public class MyGameScreen extends GameScreen {
     private static final Color ORANGE = new Color(244, 153, 75);
     private static final Color BLOOD = new Color(214, 48, 52);
 
-    private static final String[] LABELS = {"Continue", "New Game", "Settings", "Credits", "Quit"};
+    private static final String[] LABELS = {"Continue", "New Game", "Demo Mode", "Settings", "Credits", "Quit"};
     // the shelter writes its progress here (see ShelterScreen.savePath)
     private static final Path SAVE_FILE = Path.of(
             System.getProperty("user.home"), ".quarantine_haven", "savegame.properties");
@@ -186,6 +186,7 @@ public class MyGameScreen extends GameScreen {
         pressedButton = -1;
         switch (action) {
             case 0 -> {
+                leaveDemoIfRunning();     // coming back from a demo: load the real save again
                 if (savedGameAvailable) Game.screens().display("SHELTER_SCREEN");
                 else beginNewGame();      // no save (first start, or the last run ended): begin a fresh game
             }
@@ -194,10 +195,36 @@ public class MyGameScreen extends GameScreen {
                 if (savedGameAvailable) overlay = Overlay.CONFIRM_NEW;
                 else beginNewGame();
             }
-            case 2 -> overlay = Overlay.SETTINGS;
-            case 3 -> overlay = Overlay.CREDITS;
-            case 4 -> Game.exit();
+            case 2 -> beginDemo();
+            case 3 -> overlay = Overlay.SETTINGS;
+            case 4 -> overlay = Overlay.CREDITS;
+            case 5 -> Game.exit();
             default -> { }
+        }
+    }
+
+    /** Presentation mode: a scripted showcase run that never reads or writes the real save. */
+    private void beginDemo() {
+        overlay = Overlay.NONE;
+        try {
+            for (Object screen : Game.screens().getAll()) {
+                if (screen instanceof Program.ShelterScreen) ((Program.ShelterScreen) screen).startDemo();
+            }
+        } catch (Throwable t) {
+            // fall back to simply opening the shelter
+        }
+        Game.screens().display("SHELTER_SCREEN");
+    }
+
+    private void leaveDemoIfRunning() {
+        try {
+            for (Object screen : Game.screens().getAll()) {
+                if (screen instanceof Program.ShelterScreen && ((Program.ShelterScreen) screen).isDemo()) {
+                    ((Program.ShelterScreen) screen).leaveDemo();
+                }
+            }
+        } catch (Throwable t) {
+            // nothing to leave
         }
     }
 
@@ -410,9 +437,9 @@ public class MyGameScreen extends GameScreen {
     private void drawInteractiveMenu(Graphics2D g, int width, int height, double seconds) {
         int x = Math.max(48, (int) (width * 0.082));
         int bw = (int) (width * 0.25);
-        int bh = Math.max(40, (int) (height * 0.068));
-        int gap = Math.max(8, (int) (height * 0.014));
-        int top = (int) (height * 0.53);
+        int bh = Math.max(36, (int) (height * 0.058));
+        int gap = Math.max(7, (int) (height * 0.011));
+        int top = (int) (height * 0.50);
         for (int i = 0; i < menuButtons.length; i++) {
             // slide in from the left, one after another
             double t = Math.max(0, Math.min(1, (seconds - 1.0 - i * 0.12) / 0.5));
