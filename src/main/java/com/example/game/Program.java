@@ -250,23 +250,29 @@ public class Program {
 
         // ---------- TUTORIAL (first day) ----------
         private static final String[] TUTORIAL_TITLES = {
-                "MOVE AROUND", "ENTER A WARD", "LEAVE THE WARD", "SICK PATIENT", "SUPPLIES",
-                "CLEAN UP", "RECALL PATIENTS", "HIRING STAFF", "STORAGE ROOM",
-                "DAILY GOALS", "DAWN DECISIONS", "THE GATE", "ACTIVITIES", "YOU'RE READY"};
+                "MOVE AROUND", "MINIMAP", "ENTER A WARD", "LEAVE THE WARD", "SICK PATIENT",
+                "CALL A GUARD", "SUPPLIES", "CLEAN UP", "RECALL PATIENTS", "HIRING STAFF",
+                "STORAGE ROOM", "MEET JENNY", "MASKS & ISOLATION", "DAILY GOALS", "DAWN DECISIONS",
+                "THE GATE", "RESIDENTS & GAMES", "NIGHT & BLACKOUTS", "YOU'RE READY"};
         private static final String[] TUTORIAL_TEXT = {
                 "Welcome, Overseer! Keep residents alive for 5 days and they go home. Survive 20 days or send 30 home to win - lose 5 and it is over. Move with W A S D.",
+                "The camera stays close on you. The minimap on the left shows everyone, even off-screen: green residents are fine, yellow are sick, blinking red are critical or running away. Press N to hide or show it.",
                 "Walk to the door of building 1 or 2 and press E.",
                 "Stairs: UP on the left, DOWN on the right (E). Use the EXIT at the bottom of the ground floor to go back out.",
                 "A patient fell sick! Doctors go by themselves. Press 4 then 1 to call one to where you stand (4, 1 again sends her back).",
+                "Press 4 then 2 to call the nearest guard to you. He stays by your side and still chases runaways (4, 2 again sends him back). Guards also patrol inside the wards and walk escapees back to their room.",
                 "Press 1 for rations, 2 for medicine. Trucks fill the STORAGE ROOM - carry stock to the supply line (A at the terminal).",
-                "Trash piles up: press 3 to send a guard to building 3. Or take the mop or broom from the stands next to the trash yard (E), then press F on puddles and leaves.",
+                "Trash piles up: press 3 to send a guard to building 3 - watch him go in and out of its door. Or take the mop or broom from the stands next to the trash yard (E), then press F on puddles and leaves.",
                 "Press 5 to call every patient back to their room.",
                 "Press H to hire a Doctor or Guard. It costs credits, and credits are tight! ESC closes the menu.",
                 "Building 3 is the storage room. Walk to its door and press E.",
+                "Meet Jenny, who runs the storage desk (top right). Stand just below her counter, press E and ask for a stock report. Rack and terminal prompts show up when you stand next to them.",
+                "Sick residents can infect others. Press K to buy masks, and I next to a sick resident to move them to the isolation ward. The MASKS / ISOLATION / SICK counters at the top right keep score.",
                 "The card at the top left lists today's goals. Finish them for bonus credits and score. A summary shows up every dawn.",
-                "From day 4, dawn can bring a hard choice: late truck, outbreak, storm, VIP... Pick with W / S then E (or 1-3). Every option costs something.",
-                "Residents who finish quarantine wait at the gate for a taxi, then go home. New residents arrive every dawn, a few more each day.",
-                "Residents chat, play chess, cards and basketball. Press E next to someone to talk. M mutes the sound, Backspace pauses.",
+                "From day 4, dawn can bring a hard choice: late truck, outbreak, storm, VIP... Pick with W / S then E (or 1-3). When a run ends you get a report with graphs of the whole run.",
+                "Restless residents try to sneak out through the gate. A guard chases them and walks them back, even into the ward. You can also talk them down with E. Residents who finish quarantine wait at the gate for a taxi.",
+                "Everyone has a job, a past and friends. Press E next to someone to talk, ask for their story, or chat about what they like. They also play chess, cards and basketball together. M mutes, Backspace pauses.",
+                "At night the lamps and windows light up. During a blackout everything goes dark except the guards' flashlights - so keep them close. Rain sends pedestrians running with umbrellas.",
                 "Trucks bring supplies at dawn. Press - to skip to night. Good luck, Overseer!"};
         private boolean tutorialActive = true;
         private int tutorialStep = 0;
@@ -274,6 +280,7 @@ public class Program {
         private float tutMoveDist = 0f;
         private boolean tutEnteredWard = false, tutEnteredStorage = false, tutHireSeen = false;
         private boolean tutDoctorPressed = false, tutRecallPressed = false;
+        private boolean tutZoomPressed = false, tutGuardCalled = false, tutMetJenny = false, tutMasksPressed = false;
         private final boolean[] tutTaskPressed = new boolean[6];
         private PatientData tutPatient = null;
 
@@ -558,6 +565,7 @@ public class Program {
         }
 
         private void buyMasks() {
+            tutMasksPressed = true;
             if (hirePanelOpen || storagePanelOpen || endScreenOpen) return;
             int cost = 30;
             if (masks >= MASK_CAP) {
@@ -649,13 +657,13 @@ public class Program {
             }
             if (a instanceof GuardData && ((GuardData) a).inStorage) return false;
             if (insideBuilding == null) return !a.isInside;
-            if (isStorageRoom()) return false;
+            if (isStorageRoom()) return a instanceof ReceptionistData && ((ReceptionistData) a).storage;
             return a.isInside && a.floor == currentFloor && a.ward == currentWard();
         }
 
         /** The closest resident / staff member within talking distance of the overseer, or null. */
         private NavActor findTalkTarget() {
-            if (pauseMenuOpen || isStorageRoom()) return null;
+            if (pauseMenuOpen) return null;
             double cx = overseerX + PLAYER_WIDTH / 2.0, cy = overseerY + PLAYER_HEIGHT / 2.0;
             NavActor best = null;
             double bestDist = Double.MAX_VALUE;
@@ -679,6 +687,7 @@ public class Program {
             talkTarget = a;
             talkRow = 0;
             if (a instanceof PatientData) { dayChats++; checkDailyGoals(); }
+            if (a instanceof ReceptionistData && ((ReceptionistData) a).storage) tutMetJenny = true;
             if (a instanceof PatientData) ensurePatientTraits((PatientData) a);
             nameOf(a);
             likesOf(a);
@@ -686,6 +695,8 @@ public class Program {
                     ? pick("\"Oh, hello, Overseer.\"", "\"Hi! Did you need something?\"", "\"Hey. Nice to see a friendly face.\"")
                     : a instanceof DoctorData
                     ? pick("\"Overseer. Everything alright?\"", "\"Good to see you. How can I help?\"")
+                    : a instanceof ReceptionistData && ((ReceptionistData) a).storage
+                    ? pick("\"Storeroom desk, Jenny speaking! Every crate is counted, Overseer.\"", "\"Hi, Overseer! Want the stock numbers?\"")
                     : a instanceof ReceptionistData
                     ? pick("\"Welcome, Overseer. Need anything from the front desk?\"", "\"Front desk here. How can I help?\"")
                     : pick("\"Evening, Overseer. All quiet.\"", "\"Overseer. Anything you need?\"");
@@ -716,7 +727,7 @@ public class Program {
                 o.add("Ask about their story");
                 if (((PatientData) talkTarget).chatCount > 0) o.add("Ask what they've noticed");
             }
-            if (talkTarget instanceof ReceptionistData) o.add("Ask for a floor report");
+            if (talkTarget instanceof ReceptionistData) o.add(((ReceptionistData) talkTarget).storage ? "Ask for a stock report" : "Ask for a floor report");
             o.add("Goodbye");
             return o;
         }
@@ -776,6 +787,8 @@ public class Program {
                 talkReply = storyLine((PatientData) t);
             } else if (choice.equals("Ask what they've noticed") && t instanceof PatientData) {
                 talkReply = hintLine((PatientData) t);
+            } else if (choice.equals("Ask for a stock report")) {
+                talkReply = "\"" + stockReportText() + "\"";
             } else if (choice.equals("Ask for a floor report")) {
                 talkReply = "\"" + floorReportText() + "\"";
             } else if (choice.equals("Ask them to go back inside") && t instanceof PatientData) {
@@ -798,6 +811,9 @@ public class Program {
         }
 
         private String feelingLine(NavActor a) {
+            if (a instanceof ReceptionistData && ((ReceptionistData) a).storage) {
+                return pick("\"Counting crates by lamplight. Somebody has to know where the last bandage went!\"", "\"Doing great. The shelves are in order and the forklifts are behaving.\"");
+            }
             if (a instanceof ReceptionistData) {
                 return pick("\"Busy at the desk, but I can't complain. Ask me for a floor report anytime.\"", "\"All calm up here. I keep an eye on everyone who walks past.\"");
             }
@@ -867,7 +883,7 @@ public class Program {
         private BufferedImage portraitFor(NavActor a) {
             BufferedImage[] frames = a instanceof DoctorData ? doctorIdleDown
                     : a instanceof GuardData ? guardIdleDown
-                    : a instanceof ReceptionistData ? receptionistFrames
+                    : a instanceof ReceptionistData ? (((ReceptionistData) a).storage ? jennyFrames : receptionistFrames)
                     : ((PatientData) a).isFemale ? femalePatientIdleDown : malePatientIdleDown;
             if (frames == null || frames.length == 0 || frames[0] == null) return null;
             BufferedImage frame = frames[0];
@@ -884,14 +900,16 @@ public class Program {
                     }
                 }
                 if (maxX < 0) return null;
-                int h = Math.max(8, (int) Math.round((maxY - minY + 1) * 0.50));   // head and shoulders
+                boolean bigHead = a instanceof ReceptionistData && ((ReceptionistData) a).storage && jennyFrames != receptionistFrames;
+                int h = Math.max(8, (int) Math.round((maxY - minY + 1) * (bigHead ? 0.76 : 0.50)));   // head and shoulders (chibi art has a bigger head)
                 int w = maxX - minX + 1;
                 int side = Math.max(w, h);                                          // square crop, centred
                 int cx = (minX + maxX) / 2;
                 int x0 = Math.max(0, Math.min(frame.getWidth() - side, cx - side / 2));
                 BufferedImage out = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
                 Graphics2D og = out.createGraphics();
-                og.drawImage(frame, 0, 0, side, h, x0, minY, x0 + side, minY + h, null);
+                int srcH = Math.min(side, frame.getHeight() - minY);          // 1:1, never stretched
+                og.drawImage(frame, 0, 0, side, srcH, x0, minY, x0 + side, minY + srcH, null);
                 og.dispose();
                 portraitCache.put(frame, out);
                 return out;
@@ -1942,6 +1960,8 @@ public class Program {
             boolean inStorage = false;    // inside building 3 (the storage room), bagging the trash
             boolean carrying = false;     // walking the bagged trash out to the pile
             long storageStartMillis = 0L;
+            int doorPhase = 0;            // 1 = stepping into the storage room door, 2 = stepping back out with the bag
+            long doorPhaseStart = 0L;
             PatientData escortTarget = null;   // runaway being chased (taskState 6) / escorted (taskState 7)
             int duty = 0;                      // 0 patrol, 1 mop duty, 2 broom duty (set by talking to the guard)
             Object cleanTarget = null;         // the puddle / leaf pile being cleaned (taskState 8 / 9)
@@ -1965,6 +1985,7 @@ public class Program {
         private List<GuardData> guards = new CopyOnWriteArrayList<>();
 
         private static class ReceptionistData extends NavActor {
+            boolean storage = false;        // Jenny, at the storage room desk
             ReceptionistData(float x, float y, int floor, int ward) {
                 this.posX = x;
                 this.currentY = y;
@@ -2027,6 +2048,40 @@ public class Program {
         private static final float RECEPTION_X = 587f, RECEPTION_Y = 346f;   // stands in the gap of the medical desk
         private final Rectangle receptionZone = new Rectangle(520, 330, 162, 92);
         private BufferedImage[] receptionistFrames;
+        private BufferedImage[] jennyFrames;
+
+        // ---------- JENNY: the receptionist of the storage room ----------
+        private static final Rectangle JENNY_DESK = new Rectangle(925, 176, 140, 30);
+        private static final int JENNY_BACK_Y = 152;
+
+        private void addJenny() {
+            ReceptionistData jenny = new ReceptionistData(JENNY_DESK.x + JENNY_DESK.width / 2f - PLAYER_WIDTH / 2f, JENNY_DESK.y - 6f, 0, 9);
+            jenny.storage = true;
+            jenny.name = "Jenny";
+            receptionists.add(jenny);
+        }
+
+        private ReceptionistData jenny() {
+            for (ReceptionistData r : receptionists) if (r.storage) return r;
+            return null;
+        }
+
+        /** Your own Jenny art (any of these names, a single sprite or a row of square frames) is used if present. */
+        private BufferedImage[] loadJennyFrames() {
+            String[] names = {"/jenny_idle_down.png", "/jenny.png", "/Jenny.png", "/receptionist_jenny.png", "/jenny_idle.png", "/jenny_down.png"};
+            for (String n : names) {
+                BufferedImage sheet = loadImage(n);
+                if (sheet == null) continue;
+                int fh = sheet.getHeight();
+                int fw = sheet.getWidth() % fh == 0 && sheet.getWidth() >= fh ? fh : sheet.getWidth();
+                int count = Math.max(1, sheet.getWidth() / fw);
+                BufferedImage[] frames = new BufferedImage[count];
+                for (int i = 0; i < count; i++) frames[i] = sheet.getSubimage(i * fw, 0, fw, fh);
+                return frames;
+            }
+            return null;
+        }
+
         private BufferedImage[] serverFramesA, serverFramesB;   // canteen servers (the nurse sprite in amber / teal)
 
         private static int wardBandTop(int band) {
@@ -2144,7 +2199,8 @@ public class Program {
                 storageRect(612, 684, 94, 52),                                // control console
                 storageRect(820, 668, 20, 62),                                // post
                 storageRect(873, 656, 76, 80),                                // inventory terminals
-                storageRect(1030, 662, 48, 76), storageRect(1083, 658, 60, 80), storageRect(1148, 646, 98, 92) // bottom-right
+                storageRect(1030, 662, 48, 76), storageRect(1083, 658, 60, 80), storageRect(1148, 646, 98, 92), // bottom-right
+                new Rectangle(JENNY_DESK.x - 2, JENNY_BACK_Y, JENNY_DESK.width + 4, JENNY_DESK.y + JENNY_DESK.height - JENNY_BACK_Y)   // Jenny's desk
         };
         private final Rectangle[] storageRackZones = {storageRect(578, 332, 130, 70), storageRect(783, 332, 130, 70)};
         private final int[] storageRackCenterX = {(int) Math.round(643 * STORAGE_IMG_SCALE), (int) Math.round(846 * STORAGE_IMG_SCALE)};
@@ -2184,6 +2240,8 @@ public class Program {
             // Own receptionist art is used if you add it (64x64 frames in a row); otherwise the nurse is recoloured
             receptionistFrames = loadFrames("/receptionist_idle_down.png", false);
             if (receptionistFrames == null && doctorIdleDown != null) receptionistFrames = tintFrames(doctorIdleDown);
+            jennyFrames = loadJennyFrames();
+            if (jennyFrames == null) jennyFrames = receptionistFrames;
             if (doctorIdleDown != null) {
                 serverFramesA = tintFrames(doctorIdleDown, 0.09f);
                 serverFramesB = tintFrames(doctorIdleDown, 0.46f);
@@ -2240,6 +2298,7 @@ public class Program {
             guards.add(new GuardData(600, 450));
             for (GuardData guard : guards) guard.flashlightAngle = Math.PI / 2; // start pointing down the walkway
             for (int w = 0; w < 2; w++) for (int f = 1; f <= 3; f++) receptionists.add(new ReceptionistData(RECEPTION_X, RECEPTION_Y, f, w));   // one at every front desk
+            addJenny();
 
             // Continue from the last save (if any); closing the window also saves
             boolean continued = loadGame();
@@ -2313,7 +2372,7 @@ public class Program {
             bindKey(KeyEvent.VK_2, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_2); else assignTaskToNearestStaff(2); });
             bindKey(KeyEvent.VK_3, e -> { if (!hirePanelOpen) assignTaskToNearestStaff(3); });
             bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) openCallMenu(); });
-            bindKey(KeyEvent.VK_Z, e -> cycleZoom());
+            bindKey(KeyEvent.VK_N, e -> { minimapOn = !minimapOn; tutZoomPressed = true; });
             bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
             bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
             // H toggles the hire panel once per physical press: OS key-repeat fires onKeyPressed over and over while held, which made the panel flicker.
@@ -2406,6 +2465,7 @@ public class Program {
             for (GuardData g : guards) {
                 g.roamTimer += ms;
                 g.indoorUntilMillis += ms;
+                g.doorPhaseStart += ms;
                 g.calledUntilMillis += ms;
                 if (g.inStorage) g.storageStartMillis += ms;
                 if (g.nav.holdUntilMillis > 0) g.nav.holdUntilMillis += ms;
@@ -3392,11 +3452,21 @@ public class Program {
             ReceptionistData rec = null;
             for (ReceptionistData r : receptionists) if (r.floor == currentFloor && r.ward == currentWard()) rec = r;
             if (rec == null) return;
-            Rectangle d = RECEPTION_DESK;
+            drawReceptionDesk(g, rec, RECEPTION_DESK, RECEPTION_BACK_Y, receptionistFrames, "RECEPTION");
+        }
+
+        /** The storage room's front desk, run by Jenny. */
+        private void renderStorageReceptionist(Graphics2D g) {
+            ReceptionistData rec = jenny();
+            if (rec == null) return;
+            drawReceptionDesk(g, rec, JENNY_DESK, JENNY_BACK_Y, jennyFrames, "STOREROOM");
+        }
+
+        private void drawReceptionDesk(Graphics2D g, ReceptionistData rec, Rectangle d, int backY, BufferedImage[] frames, String title) {
             Color accent = new Color(110, 170, 230);
 
             // unit behind her with two monitors (covers the old art desk so it all matches)
-            int bx = d.x + 2, by = RECEPTION_BACK_Y, bw = d.width - 4;
+            int bx = d.x + 2, by = backY, bw = d.width - 4;
             pxBox(g, bx, by, bw, 28, new Color(44, 60, 74));
             g.setColor(new Color(30, 42, 54));
             g.fillRect(bx, by + 18, bw, 10);
@@ -3414,8 +3484,8 @@ public class Program {
 
             // the receptionist, partly hidden by the counter
             BufferedImage frame = null;
-            if (receptionistFrames != null && receptionistFrames.length > 0) {
-                frame = receptionistFrames[(int) ((System.nanoTime() / 450_000_000L) % receptionistFrames.length)];
+            if (frames != null && frames.length > 0) {
+                frame = frames[(int) ((System.nanoTime() / 450_000_000L) % frames.length)];
             }
             int cx = (int) rec.posX + PLAYER_WIDTH / 2;
             if (frame != null) {
@@ -3447,7 +3517,7 @@ public class Program {
 
             // name plate on the front of the counter
             g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 10));
-            String plate = "RECEPTION  ·  " + nameOf(rec).toUpperCase();
+            String plate = title + "  ·  " + nameOf(rec).toUpperCase();
             int pw = g.getFontMetrics().stringWidth(plate) + 12;
             int px = d.x + (d.width - pw) / 2;
             pxBox(g, px, d.y + 12, pw, 12, new Color(22, 33, 45));
@@ -3455,6 +3525,19 @@ public class Program {
             g.drawString(plate, px + 6, d.y + 22);
             g.setColor(accent);
             g.fillRect(px + pw - 5, d.y + 16, 3, 3);
+        }
+
+        private String stockReportText() {
+            String[] names = {"food", "water", "medicine", "materials"};
+            int[] onHand = {food, water, medicine, materials};
+            StringBuilder sb = new StringBuilder("Stock check: ");
+            int low = -1;
+            for (int i = 0; i < 4; i++) {
+                sb.append(onHand[i] + storedStock[i]).append(' ').append(names[i]).append(i < 3 ? ", " : ". ");
+                if (low < 0 || onHand[i] + storedStock[i] < onHand[low] + storedStock[low]) low = i;
+            }
+            sb.append("We're lowest on ").append(names[low]).append(waste >= 60 ? ", and the waste yard needs emptying!" : ".");
+            return sb.toString();
         }
 
         private String floorReportText() {
@@ -4636,6 +4719,79 @@ public class Program {
         private static final float TRASH_DOOR_X = 598f, TRASH_DOOR_Y = 348f;
         private static final float TRASH_PILE_X = 964f, TRASH_PILE_Y = 428f;   // inside the walled waste yard at the bottom right
         private static final long STORAGE_COLLECT_MILLIS = 4500L;
+        private static final long DOOR_ANIM_MILLIS = 1500L;
+        private static final Rectangle STORAGE_DOOR = new Rectangle(599, 266, 25, 26);     // the doorway of building 3 in the map art (the guard waits on the steps below it)
+
+        /** The storage room door: swings open for a guard going in or out, spills warm light, and shows a bagging progress bar while he is inside. */
+        private void renderStorageDoor(Graphics2D g) {
+            long now = System.currentTimeMillis();
+            double open = 0;
+            boolean inside = false;
+            double progress = 0;
+            for (GuardData gd : guards) {
+                if (gd.doorPhase != 0) {
+                    double p = Math.min(1.0, (now - gd.doorPhaseStart) / (double) DOOR_ANIM_MILLIS);
+                    double o = gd.doorPhase == 1
+                            ? (p < 0.5 ? 0.0 : p < 0.68 ? (p - 0.5) / 0.18 : p > 0.9 ? (1 - p) / 0.1 : 1.0)      // opens as he reaches it, closes behind him
+                            : (p < 0.1 ? p / 0.1 : p < 0.5 ? 1.0 : p < 0.72 ? (0.72 - p) / 0.22 : 0.0);          // opens for him, closes once he is out
+                    open = Math.max(open, o);
+                } else if (gd.inStorage) {
+                    inside = true;
+                    progress = Math.min(1.0, (now - gd.storageStartMillis) / (double) STORAGE_COLLECT_MILLIS);
+                }
+            }
+            Rectangle d = STORAGE_DOOR;
+            if (open > 0.01) {
+                g.setColor(new Color(40, 30, 24));                                       // dark opening with warm light inside
+                g.fillRect(d.x, d.y, d.width, d.height);
+                g.setPaint(new GradientPaint(0, d.y, new Color(255, 214, 120, 230), 0, d.y + d.height, new Color(255, 170, 70, 200)));
+                g.fillRect(d.x + 2, d.y + 2, d.width - 4, (int) ((d.height - 2) * open));
+                g.setColor(new Color(255, 214, 120, (int) (70 * open)));                 // light spilling out onto the steps
+                g.fillPolygon(new int[]{d.x + 2, d.x + d.width - 2, d.x + d.width + 16, d.x - 14},
+                        new int[]{d.y + d.height, d.y + d.height, d.y + d.height + 26, d.y + d.height + 26}, 4);
+                int leaf = 3 + (int) Math.round((1 - open) * (d.width - 5));            // the door leaf swings back on its hinge
+                g.setColor(new Color(176, 184, 198));
+                g.fillRect(d.x, d.y, leaf, d.height);
+                g.setColor(new Color(36, 44, 58));
+                g.fillRect(d.x + leaf - 1, d.y, 1, d.height);
+            }
+            if (inside) {                                                                // door shut, light under it, bagging bar above
+                boolean flick = (now / 140) % 5 != 0;
+                if (flick) {
+                    g.setColor(new Color(255, 200, 100, 200));
+                    g.fillRect(d.x + 2, d.y + d.height - 2, d.width - 4, 2);
+                }
+                int bw = 40, bh = 9, bx = d.x + d.width / 2 - bw / 2, by = d.y - 14;
+                g.setColor(new Color(10, 20, 28, 225));
+                g.fillRoundRect(bx, by, bw, bh, 5, 5);
+                g.setColor(new Color(244, 153, 75));
+                g.fillRoundRect(bx + 1, by + 1, (int) Math.round((bw - 2) * progress), bh - 2, 4, 4);
+                g.setFont(new Font("SansSerif", Font.BOLD, 8));
+                g.setColor(new Color(247, 245, 236));
+                g.drawString("BAGGING", bx + 6, by - 2);
+                for (int i = 0; i < 3; i++) {                                            // little dust puffs drifting from the door
+                    double ph = ((now / 900.0) + i / 3.0) % 1.0;
+                    g.setColor(new Color(220, 220, 215, (int) (140 * (1 - ph))));
+                    int r = 2 + (int) (ph * 3);
+                    g.fillOval((int) (d.x + 4 + i * 8 + Math.sin(ph * 6 + i) * 3) - r, (int) (d.y + d.height - 4 - ph * 14) - r, r * 2, r * 2);
+                }
+            }
+        }
+
+        /** A guard on the steps: walks up to the door and vanishes into it, or comes out of it and walks down to the pavement carrying the bag. */
+        private void renderGuardDoorway(Graphics2D g, GuardData gd) {
+            double p = Math.min(1.0, (System.currentTimeMillis() - gd.doorPhaseStart) / (double) DOOR_ANIM_MILLIS);
+            double walk = gd.doorPhase == 1 ? Math.min(1.0, p / 0.75)                                     // 0 = at the pavement, 1 = at the door
+                    : 1.0 - Math.max(0.0, Math.min(1.0, (p - 0.2) / 0.8));
+            double alpha = gd.doorPhase == 1 ? 1.0 - Math.max(0.0, Math.min(1.0, (p - 0.62) / 0.2))      // fades into the doorway
+                    : Math.max(0.0, Math.min(1.0, (p - 0.08) / 0.2));                                     // fades out of it
+            double rise = (gd.currentY + PLAYER_HEIGHT) - (STORAGE_DOOR.y + STORAGE_DOOR.height);           // from the pavement up to the door sill
+            Graphics2D gg = (Graphics2D) g.create();
+            gg.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (float) Math.max(0.0, Math.min(1.0, alpha))));
+            gg.translate(0, -walk * rise);
+            renderGuardian(gg, (int) gd.posX, (int) gd.currentY, nameOf(gd), gd);
+            gg.dispose();
+        }
 
         private void updateGuard(GuardData g) {
             if (g == talkTarget) return;
@@ -4647,6 +4803,21 @@ public class Program {
                 g.lastMoveNanos = nn;
                 return;
             }
+            if (g.doorPhase != 0) {   // stepping through the storage room door (see renderStorageDoor)
+                long nowMs = System.currentTimeMillis();
+                g.facing = g.doorPhase == 1 ? FACE_UP : FACE_DOWN;
+                long nn = System.nanoTime();
+                if (nn - g.lastMoveNanos > GUARD_WALK_HOLD_NANOS) g.walkStartNanos = nn;
+                g.lastMoveNanos = nn;
+                if (nowMs - g.doorPhaseStart >= DOOR_ANIM_MILLIS) {
+                    if (g.doorPhase == 1) {
+                        g.inStorage = true;
+                        g.storageStartMillis = nowMs;
+                    }
+                    g.doorPhase = 0;
+                }
+                return;
+            }
             if (g.inStorage) {   // out of sight inside building 3
                 if (System.currentTimeMillis() - g.storageStartMillis >= STORAGE_COLLECT_MILLIS) {
                     g.inStorage = false;
@@ -4655,6 +4826,8 @@ public class Program {
                     g.posX = TRASH_DOOR_X;
                     g.currentY = TRASH_DOOR_Y;
                     g.facing = FACE_DOWN;
+                    g.doorPhase = 2;                       // steps back out through the door with the bag
+                    g.doorPhaseStart = System.currentTimeMillis();
                     resetNav(g.nav);
                     currentEvent = "Guard came out of the storage room with the trash.";
                 }
@@ -4813,8 +4986,10 @@ public class Program {
 
             // Task hand-offs when the guard has reached the end of its path
             if (g.taskState == 2 && (arrived || (Math.abs(g.posX - TRASH_DOOR_X) <= 6f && Math.abs(g.currentY - TRASH_DOOR_Y) <= 6f))) {
-                g.inStorage = true;                    // steps into building 3
-                g.storageStartMillis = System.currentTimeMillis();
+                g.posX = TRASH_DOOR_X;                 // steps into building 3 (door animation first, then he is "inside")
+                g.currentY = TRASH_DOOR_Y;
+                g.doorPhase = 1;
+                g.doorPhaseStart = System.currentTimeMillis();
                 g.taskState = 5;
                 resetNav(g.nav);
                 currentEvent = "Guard went into the storage room to collect the trash.";
@@ -4859,6 +5034,7 @@ public class Program {
 
         /** Sends the nearest free guard to the overseer (or sends the one already called back to his patrol). */
         private void callGuardToOverseer() {
+            tutGuardCalled = true;
             GuardData old = calledGuard();
             if (old != null) {
                 old.taskState = 0;
@@ -6401,6 +6577,7 @@ public class Program {
             g.drawRoundRect(labelX, labelY, labelWidth, 17, 8, 8);
             g.setColor(new Color(247, 245, 236));
             g.drawString(label, labelX + 7, labelY + 12);
+            renderStorageReceptionist(g);
             // a guard on a trash run bags rubbish in here
             for (GuardData guard : guards) {
                 if (!guard.inStorage) continue;
@@ -7463,9 +7640,14 @@ public class Program {
             int screenWidth = WORLD_WIDTH;
             int screenHeight = WORLD_HEIGHT;
             if (isStorageRoom()) {
+                final Graphics2D hudG = g;
+                g = (Graphics2D) hudG.create();            // the storage room is zoomed on the overseer too; the HUD stays put
+                applyCamera(g);
                 renderStorageRoom(g);
                 renderOldBuildingFlicker(g);
                 renderInteractionPrompt(g);
+                g.dispose();
+                g = hudG;
                 renderHud(g);
                 renderOverlays(g);
                 if (storagePanelOpen) renderStoragePanel(g);
@@ -7551,9 +7733,11 @@ public class Program {
                         renderDoctor(g, (int) d.posX, (int) d.currentY, "Dr. " + nameOf(d), d);
                     }
                 }
+                renderStorageDoor(g);
                 for (GuardData gData : guards) {
                     if (gData.inStorage || gData.isInside) continue;   // inside building 3 / inside a ward
-                    renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
+                    if (gData.doorPhase != 0) renderGuardDoorway(g, gData);
+                    else renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
                 }
                 renderOverseer(g, overseerX, overseerY);
                 renderHeldTool(g);
@@ -7572,25 +7756,94 @@ public class Program {
             g = screenG;
             renderHud(g);
             renderOverlays(g);
+            if (minimapOn && !hirePanelOpen && !isStorageRoom()) renderMinimap(g);
             if (hirePanelOpen) renderHirePanel(g);
         }
 
+        // ---------- MINIMAP (N toggles): where everyone is, since the camera only shows part of the grounds ----------
+        private boolean minimapOn = true;
+
+        private void renderMinimap(Graphics2D g) {
+            int mw = 208, mh = 125, mx = 16, my = 210;
+            double sx = mw / (double) WORLD_WIDTH, sy = mh / (double) WORLD_HEIGHT;
+            long ms = System.currentTimeMillis();
+            boolean blink = (ms / 350) % 2 == 0;
+            g.setColor(new Color(8, 16, 22, 220));
+            g.fillRoundRect(mx - 5, my - 5, mw + 10, mh + 10, 10, 10);
+            java.awt.Shape old = g.getClip();
+            g.clipRect(mx, my, mw, mh);
+            boolean ovIn = insideBuilding != null && !isStorageRoom();
+            if (!ovIn && mapBgImage != null) {
+                g.drawImage(mapBgImage, mx, my, mw, mh, null);
+                g.setColor(new Color(6, 12, 20, 120));
+                g.fillRect(mx, my, mw, mh);
+            } else {
+                g.setColor(new Color(30, 44, 56));
+                g.fillRect(mx, my, mw, mh);
+                g.setColor(new Color(255, 255, 255, 40));
+                g.setFont(new Font("SansSerif", Font.BOLD, 11));
+                g.drawString(insideBuilding == null ? "" : "WARD " + (currentWard() + 1) + " · FLOOR " + currentFloor, mx + 8, my + 16);
+            }
+            int ward = ovIn ? currentWard() : -1;
+            for (PatientData p : patients) {
+                if (p.isInside != ovIn || (ovIn && (p.floor != currentFloor || p.ward != ward))) continue;
+                boolean bad = !p.need.equals("HEALTHY");
+                boolean crit = bad && isCritical(p);
+                if (p.escaping) g.setColor(blink ? new Color(255, 80, 80) : new Color(255, 190, 60));
+                else if (crit) g.setColor(blink ? new Color(255, 70, 70) : new Color(150, 30, 30));
+                else if (bad) g.setColor(new Color(245, 200, 70));
+                else g.setColor(new Color(120, 220, 140));
+                int r = crit || p.escaping ? 3 : 2;
+                g.fillOval(mx + (int) (p.posX * sx) - r, my + (int) (p.currentY * sy) - r, r * 2 + 1, r * 2 + 1);
+            }
+            for (DoctorData d : doctors) {
+                if (d.isInside != ovIn || (ovIn && (d.floor != currentFloor || d.ward != ward))) continue;
+                g.setColor(new Color(110, 190, 255));
+                g.fillRect(mx + (int) (d.posX * sx) - 2, my + (int) (d.currentY * sy) - 2, 5, 5);
+            }
+            for (GuardData gd : guards) {
+                if (gd.inStorage || gd.isInside != ovIn || (ovIn && (gd.floor != currentFloor || gd.ward != ward))) continue;
+                g.setColor(new Color(244, 153, 75));
+                int px = mx + (int) (gd.posX * sx), py = my + (int) (gd.currentY * sy);
+                g.fillPolygon(new int[]{px, px - 3, px + 3}, new int[]{py - 3, py + 3, py + 3}, 3);
+            }
+            int ox = mx + (int) ((overseerX + PLAYER_WIDTH / 2.0) * sx), oy = my + (int) ((overseerY + PLAYER_HEIGHT / 2.0) * sy);
+            g.setColor(Color.WHITE);
+            g.fillOval(ox - 3, oy - 3, 7, 7);
+            g.setColor(new Color(20, 30, 40));
+            g.drawOval(ox - 3, oy - 3, 7, 7);
+            double z = zoom();
+            if (z > 1.001) {                                   // the part of the grounds the camera shows
+                g.setColor(new Color(255, 255, 255, 190));
+                g.drawRect(mx + (int) (camX * sx), my + (int) (camY * sy), (int) (mw / z), (int) (mh / z));
+            }
+            g.setClip(old);
+            g.setColor(new Color(244, 153, 75, 200));
+            g.drawRoundRect(mx - 5, my - 5, mw + 10, mh + 10, 10, 10);
+            g.setFont(new Font("SansSerif", Font.BOLD, 9));
+            g.setColor(new Color(151, 177, 188));
+            int lx = mx - 2, ly = my + mh + 16;
+            g.drawString("N MAP", lx, ly);
+            Color[] kc = {new Color(120, 220, 140), new Color(245, 200, 70), new Color(255, 70, 70), new Color(110, 190, 255), new Color(244, 153, 75)};
+            String[] kn = {"OK", "SICK", "CRITICAL", "DOCTOR", "GUARD"};
+            lx += 44;
+            for (int i = 0; i < kc.length; i++) {
+                g.setColor(kc[i]);
+                g.fillRect(lx, ly - 7, 7, 7);
+                g.setColor(new Color(151, 177, 188));
+                g.drawString(kn[i], lx + 10, ly);
+                lx += 10 + g.getFontMetrics().stringWidth(kn[i]) + 8;
+            }
+        }
+
         // ---------- FOLLOW CAMERA (zoomed in, outside and inside) ----------
-        private static final double[] ZOOM_LEVELS = {1.0, 1.4, 1.8, 2.3};
-        private static int zoomIndex = 2;
+        private static final double[] ZOOM_LEVELS = {1.8};     // always zoomed in
+        private static int zoomIndex = 0;
         private double camX = 0, camY = 0;
         private long camLastNanos = 0L;
         private String camKey = "";
 
         private double zoom() { return ZOOM_LEVELS[zoomIndex]; }
-
-        private void cycleZoom() {
-            zoomIndex = (zoomIndex + 1) % ZOOM_LEVELS.length;
-            camLastNanos = 0L;
-            String msg = zoomIndex == 0 ? "Camera: whole map (Z to zoom in)" : "Camera: zoom x" + ZOOM_LEVELS[zoomIndex] + " (Z to change)";
-            currentEvent = msg;
-            addNotice(msg, new Color(163, 188, 196));
-        }
 
         /** Zooms on the overseer: the view glides after them and stops at the edge of the map; it snaps when they step through a door or stairs. */
         private void applyCamera(Graphics2D g) {
@@ -8195,19 +8448,23 @@ public class Program {
             boolean done;
             switch (tutorialStep) {
                 case 0: done = tutMoveDist >= 80f; break;
-                case 1: done = tutEnteredWard; break;
-                case 2: done = tutEnteredWard && insideBuilding == null; break;
-                case 3: done = tutDoctorPressed || tutPatient == null || !patients.contains(tutPatient)
+                case 1: done = tutZoomPressed || now - tutorialStepStartMillis > 25000L; break;
+                case 2: done = tutEnteredWard; break;
+                case 3: done = tutEnteredWard && insideBuilding == null; break;
+                case 4: done = tutDoctorPressed || tutPatient == null || !patients.contains(tutPatient)
                         || tutPatient.need.equals("HEALTHY"); break;
-                case 4: done = tutTaskPressed[1] || tutTaskPressed[2]; break;
-                case 5: done = tutTaskPressed[3] || overseerTool != TOOL_NONE; break;
-                case 6: done = tutRecallPressed; break;
-                case 7:
+                case 5: done = tutGuardCalled || now - tutorialStepStartMillis > 40000L; break;
+                case 6: done = tutTaskPressed[1] || tutTaskPressed[2]; break;
+                case 7: done = tutTaskPressed[3] || overseerTool != TOOL_NONE; break;
+                case 8: done = tutRecallPressed; break;
+                case 9:
                     if (hirePanelOpen) tutHireSeen = true;
                     done = tutHireSeen && !hirePanelOpen;
                     break;
-                case 8: done = tutEnteredStorage; break;
-                case 9: case 10: case 11: case 12: done = now - tutorialStepStartMillis > 9000L; break;
+                case 10: done = tutEnteredStorage; break;
+                case 11: done = tutMetJenny || now - tutorialStepStartMillis > 45000L; break;
+                case 12: done = tutMasksPressed || now - tutorialStepStartMillis > 25000L; break;
+                case 13: case 14: case 15: case 16: case 17: done = now - tutorialStepStartMillis > 10000L; break;
                 default: done = now - tutorialStepStartMillis > 12000L; break;
             }
             if (done) advanceTutorial();
@@ -8220,7 +8477,7 @@ public class Program {
                 endTutorial("Tutorial complete! Good luck, Overseer.");
                 return;
             }
-            if (tutorialStep == 3) {             // guarantee someone needs help for this lesson
+            if (tutorialStep == 4) {             // guarantee someone needs help for this lesson
                 tutPatient = null;
                 for (PatientData p : patients) {
                     if (!p.leaving && !p.arriving) {
@@ -8278,7 +8535,7 @@ public class Program {
             int h = 66 + lines.size() * 17 + 26;
             boolean indoors = insideBuilding != null;
             int x = indoors ? 20 : WORLD_WIDTH - w - 24;
-            int y = indoors ? WORLD_HEIGHT - h - 16 : 214;
+            int y = indoors ? WORLD_HEIGHT - h - 108 : 214;
             g.setColor(new Color(8, 15, 23, 238));
             g.fillRoundRect(x, y, w, h, 12, 12);
             g.setColor(new Color(104, 148, 159, 190));
@@ -8539,6 +8796,7 @@ public class Program {
             guards.add(new GuardData(600, 450));
             for (GuardData guard : guards) guard.flashlightAngle = Math.PI / 2;
             for (int w = 0; w < 2; w++) for (int f = 1; f <= 3; f++) receptionists.add(new ReceptionistData(RECEPTION_X, RECEPTION_Y, f, w));
+            addJenny();
 
             // weather and yard
             puddles.clear();
@@ -8573,6 +8831,7 @@ public class Program {
             tutHireSeen = false;
             tutDoctorPressed = false;
             tutRecallPressed = false;
+            tutZoomPressed = tutGuardCalled = tutMetJenny = tutMasksPressed = false;
             java.util.Arrays.fill(tutTaskPressed, false);
             tutPatient = null;
 
@@ -8874,9 +9133,9 @@ public class Program {
                 tutorialStep = getI(pr, "tutorialStep", 0);
                 tutPatient = null;
                 if (tutorialActive) {
-                    tutEnteredWard = tutorialStep >= 2;
+                    tutEnteredWard = tutorialStep >= 3;
                     tutMoveDist = tutorialStep >= 1 ? 200f : 0f;
-                    if (tutorialStep == 3) {
+                    if (tutorialStep == 4) {
                         for (PatientData pd : patients) if (!pd.need.equals("HEALTHY")) tutPatient = pd;
                     }
                     tutorialStepStartMillis = System.currentTimeMillis();
