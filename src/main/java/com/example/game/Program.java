@@ -271,7 +271,7 @@ public class Program {
                 "The card at the top left lists today's goals. Finish them for bonus credits and score. A summary shows up every dawn.",
                 "From day 4, dawn can bring a hard choice: late truck, outbreak, storm, VIP... Pick with W / S then E (or 1-3). When a run ends you get a report with graphs of the whole run.",
                 "Restless residents try to sneak out through the gate. A guard chases them and walks them back, even into the ward. You can also talk them down with E. Residents who finish quarantine wait at the gate for a taxi.",
-                "Everyone has a job, a past and friends. Press E next to someone to talk, ask for their story, or chat about what they like. They also play chess, cards and basketball together. M mutes, Backspace pauses.",
+                "Everyone has a job, a past and friends. Press E next to someone to talk, ask for their story, or chat about what they like. They also play chess, cards and basketball together. M mutes, Backspace pauses. P is photo mode: it hides the HUD, and C saves a picture.",
                 "At night the lamps and windows light up. During a blackout everything goes dark except the guards' flashlights - so keep them close. Rain sends pedestrians running with umbrellas.",
                 "Trucks bring supplies at dawn. Press - to skip to night. Good luck, Overseer!"};
         private boolean tutorialActive = true;
@@ -1448,6 +1448,7 @@ public class Program {
             addPop(p, "RIP", new Color(240, 110, 95));
             playSound("death");
             shakeUntilNanos = System.nanoTime() + 450_000_000L;
+            screenFlash(new Color(215, 40, 40), 800L, false);
             if (p.vip) {
                 score -= 300;
                 addNotice("The VIP is gone... the shelter's reputation takes a hit (-300).", new Color(225, 112, 83));
@@ -2361,6 +2362,8 @@ public class Program {
             });
             // ESC = close a panel, otherwise step back out of the building
             Input.keyboard().onKeyPressed(KeyEvent.VK_M, e -> toggleMute());
+            Input.keyboard().onKeyPressed(KeyEvent.VK_P, e -> togglePhotoMode());
+            Input.keyboard().onKeyPressed(KeyEvent.VK_C, e -> takePhoto());
             Input.keyboard().onKeyPressed(KeyEvent.VK_SPACE, e -> { if (cardOpen() && !endScreenOpen && !pauseMenuOpen) cardKey(KeyEvent.VK_SPACE); });
             Input.keyboard().onKeyPressed(KeyEvent.VK_ESCAPE, e -> {
                 if (endScreenOpen || cardOpen()) return;
@@ -3625,7 +3628,7 @@ public class Program {
         }
 
         private void moveOverseer(int dirX, int dirY) {
-            if (storagePanelOpen || hirePanelOpen || pauseMenuOpen || transitionActive() || cardOpen()) return;
+            if (storagePanelOpen || hirePanelOpen || pauseMenuOpen || transitionActive() || cardOpen() || overseerAtDoor()) return;
             // Accumulate fractional speed (e.g. 2.5 px) and move by the whole pixels that have built up
             moveRemainderX += dirX * MOVE_SPEED;
             moveRemainderY += dirY * MOVE_SPEED;
@@ -3647,6 +3650,7 @@ public class Program {
 
             if (overseerX != startX || overseerY != startY) {
                 tutMoveDist += Math.abs(overseerX - startX) + Math.abs(overseerY - startY);
+                spawnFootDust();
                 long now = System.nanoTime();
                 // Restart the walk cycle on the first step so it always begins on frame 0
                 if (now - overseerLastMoveNanos > OVERSEER_WALK_HOLD_NANOS) overseerWalkStartNanos = now;
@@ -3682,7 +3686,7 @@ public class Program {
         }
 
         private void interactWithLocation() {
-            if (transitionActive() || cardOpen()) return;
+            if (transitionActive() || cardOpen() || overseerAtDoor()) return;
             Rectangle playerBounds = actorBoundsAt(overseerX, overseerY);
             if (hirePanelOpen) {
                 hirePanelKey(KeyEvent.VK_E);
@@ -3740,7 +3744,7 @@ public class Program {
             int entrance = nearbyBuildingEntrance(playerBounds);
             int stand = nearbyToolStand(playerBounds);
             if (entrance >= 0) {
-                enterBuilding(buildingNames[entrance]);
+                overseerWalkIntoDoor(entrance);
             } else if (stand >= 0) {
                 toggleTool(stand + 1);
             } else {
@@ -3754,6 +3758,7 @@ public class Program {
 
         private void enterBuildingNow(String buildingName) {
             insideBuilding = buildingName;
+            overseerDoorUntil = 0L;
             currentFloor = 1;
             storagePanelOpen = false;
             if (STORAGE_ROOM_NAME.equals(buildingName)) {
@@ -3775,11 +3780,15 @@ public class Program {
                 return;
             }
             if (insideBuilding != null) {
+                final int door = isStorageRoom() ? 2 : (currentWard() == 1 ? 1 : 0);
                 startTransition("COMPOUND GROUNDS", "LEAVING " + insideBuilding, () -> {
                     insideBuilding = null;
                     storagePanelOpen = false;
-                    overseerX = 580;
-                    overseerY = 420;
+                    float[] st = doorStand(door);
+                    overseerX = (int) st[0];
+                    overseerY = (int) st[1];
+                    overseerDoorUntil = Long.MAX_VALUE;          // hidden until the door animation steps him out
+                    exitAnimDoor = door;
                     currentEvent = "Returned to compound grounds.";
                 });
             }
@@ -3822,6 +3831,7 @@ public class Program {
 
         /** Runs the queued change (enter / leave / stairs) once the screen is fully covered, then ends the transition. */
         private void updateTransition() {
+            updateExitAnim();
             if (!transitionActive()) return;
             long elapsed = System.nanoTime() - transitionStartNanos;
             if (!transitionActionDone && elapsed >= TRANSITION_FADE_NANOS) {
@@ -4314,7 +4324,10 @@ public class Program {
             updateTransition();
             updateAmbient();
             updateMusic();
+            if (photoMode && photoModeBlocked()) photoMode = false;     // a card or menu opened: leave photo mode
+            updateOverseerDoor();
             if (pauseMenuOpen || endScreenOpen || cardOpen()) return;      // paused / run over / reading a card: the whole shelter is frozen
+            if (dayCardPending) { dayCardPending = false; dayCardDay = day; dayCardStartNanos = System.nanoTime(); }
             unstickOverseer();
             if (demoMode) updateDemo();
             if (talkTarget != null && (!talkableNow(talkTarget)
@@ -4753,7 +4766,7 @@ public class Program {
 
         // ---------- ward doors: everyone who walks into / out of building 1 or 2 now uses the door visibly ----------
         private static final long WARD_DOOR_MILLIS = 1200L;
-        private static final Rectangle[] WARD_DOORS = {new Rectangle(195, 266, 25, 26), new Rectangle(396, 266, 25, 26)};
+        private static final Rectangle[] WARD_DOORS = {new Rectangle(195, 266, 25, 26), new Rectangle(396, 266, 25, 26), STORAGE_DOOR};
 
         private static class DoorEvent {
             NavActor actor;
@@ -4761,6 +4774,8 @@ public class Program {
             boolean enter;
             long start;
             float x, y;           // where he stands on the pavement in front of the door
+            boolean overseer;     // the player's own walk through the door (actor is null)
+            float tx;             // the pavement spot right under the door
         }
         private final List<DoorEvent> doorEvents = new CopyOnWriteArrayList<>();
 
@@ -4786,9 +4801,9 @@ public class Program {
         private void renderWardDoors(Graphics2D g) {
             long now = System.currentTimeMillis();
             doorEvents.removeIf(e -> now - e.start > WARD_DOOR_MILLIS + 50);
-            double[] open = new double[2];
+            double[] open = new double[3];
             for (DoorEvent e : doorEvents) open[e.ward] = Math.max(open[e.ward], doorEventOpen(e));
-            for (int w = 0; w < 2; w++) drawDoorOpening(g, WARD_DOORS[w], open[w]);
+            for (int w = 0; w < 3; w++) drawDoorOpening(g, WARD_DOORS[w], open[w]);
         }
 
         /** The people on the steps: walking up into the door (fading into it) or coming out of it and down to the pavement. */
@@ -4801,10 +4816,12 @@ public class Program {
                 double rise = (e.y + PLAYER_HEIGHT) - (WARD_DOORS[e.ward].y + WARD_DOORS[e.ward].height);
                 Graphics2D gg = (Graphics2D) g.create();
                 gg.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (float) Math.max(0.0, Math.min(1.0, alpha))));
-                gg.translate(0, -walk * rise);
+                gg.translate(e.overseer ? (e.tx - e.x) * walk : 0, -walk * rise);
                 int x = (int) e.x, y = (int) e.y;
                 NavActor a = e.actor;
-                if (a instanceof PatientData) {
+                if (e.overseer) {
+                    renderOverseer(gg, x, y);
+                } else if (a instanceof PatientData) {
                     PatientData pd = (PatientData) a;
                     renderPatientWithSpriteAndHealth(gg, x, y, nameOf(pd), pd.need, pd.hp, pd.isFemale, pd);
                 } else if (a instanceof DoctorData) {
@@ -5969,6 +5986,7 @@ public class Program {
                         dischargedCount++;
                         addPop(p, "HOME!", new Color(245, 200, 112));
                         playSound("cheer");
+                        screenFlash(new Color(255, 205, 110), 700L, false);
                         score += 50;
                         if (p.vip) {
                             currencyPoints += 400;
@@ -6890,6 +6908,7 @@ public class Program {
             if (!summaryOpen) return;
             shiftTimers(System.currentTimeMillis() - cardStartMillis);
             summaryOpen = false;
+            if (!tutorialActive) dayCardPending = true;
             if (pendingCard != null) {
                 EventCard c = pendingCard;
                 pendingCard = null;
@@ -7692,6 +7711,15 @@ public class Program {
             int screenWidth = Game.window().getRenderComponent().getWidth();
             int screenHeight = Game.window().getRenderComponent().getHeight();
             if (screenWidth <= 0 || screenHeight <= 0) return;
+            drawFrameFull(g, screenWidth, screenHeight, false);
+            if (photoSnapRequested) {
+                photoSnapRequested = false;
+                savePhoto(screenWidth, screenHeight);
+            }
+        }
+
+        /** One whole picture: the shelter through the camera, HUD and cards, flashes. snapshot = true for a saved photo (no hint, no shake, no flash). */
+        private void drawFrameFull(Graphics2D g, int screenWidth, int screenHeight, boolean snapshot) {
             g.setColor(new Color(9, 14, 20));
             g.fillRect(0, 0, screenWidth, screenHeight);
             double scale = Math.min(screenWidth / (double) WORLD_WIDTH, screenHeight / (double) WORLD_HEIGHT);
@@ -7704,21 +7732,26 @@ public class Program {
                 scene.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
                 scene.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 scene.clipRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);                 // nothing (trucks, cars, rain) may spill into the black bars
-                if (System.nanoTime() < shakeUntilNanos) {                       // screen shake (someone died)
+                if (!snapshot && System.nanoTime() < shakeUntilNanos) {          // screen shake (someone died)
                     double k = (shakeUntilNanos - System.nanoTime()) / 450_000_000.0;
                     scene.translate((Math.random() - 0.5) * 9 * k, (Math.random() - 0.5) * 9 * k);
                 }
                 renderFrame(scene);
+                if (!photoMode) renderDayCard(scene);
                 if (talkTarget != null) renderTalkPanel(scene);
                 if (summaryOpen) renderSummary(scene);
                 if (decisionCard != null) renderDecision(scene);
                 if (callMenuOpen) renderCallMenu(scene);
                 if (pauseMenuOpen) renderPauseMenu(scene);
                 if (endScreenOpen) renderEndScreen(scene);
+                if (!snapshot) {
+                    if (photoMode) renderPhotoHint(scene);
+                    renderFlash(scene);
+                }
             } finally {
                 scene.dispose();
             }
-            renderTransition(g, screenWidth, screenHeight);
+            if (!snapshot) renderTransition(g, screenWidth, screenHeight);
         }
 
         private void renderFrame(Graphics2D g) {
@@ -7730,9 +7763,10 @@ public class Program {
                 applyCamera(g);
                 renderStorageRoom(g);
                 renderOldBuildingFlicker(g);
-                renderInteractionPrompt(g);
+                if (!photoMode && !overseerAtDoor()) renderInteractionPrompt(g);
                 g.dispose();
                 g = hudG;
+                if (photoMode) return;
                 renderHud(g);
                 renderOverlays(g);
                 if (storagePanelOpen) renderStoragePanel(g);
@@ -7826,7 +7860,8 @@ public class Program {
                     else renderGuardian(g, (int) gData.posX, (int) gData.currentY, nameOf(gData), gData);
                 }
                 renderDoorGhosts(g);
-                renderOverseer(g, overseerX, overseerY);
+                renderDust(g);
+                if (!overseerAtDoor()) renderOverseer(g, overseerX, overseerY);
                 renderHeldTool(g);
                 renderFallingLeaves(g);
                 renderWallOverlay(g);
@@ -7837,15 +7872,251 @@ public class Program {
                     if (lightsOn() && isOverseerInGuardLight()) renderOverseerLightGlow(g);
                 }
             }
-            renderInteractionPrompt(g);
+            if (!photoMode && !overseerAtDoor()) renderInteractionPrompt(g);
             renderPopTexts(g);
             g.dispose();
             g = screenG;
+            if (photoMode) return;
             renderHud(g);
             if (demoMode) renderDemoCard(g);
             renderOverlays(g);
             if (minimapOn && !hirePanelOpen && !isStorageRoom()) renderMinimap(g);
             if (hirePanelOpen) renderHirePanel(g);
+        }
+
+
+        // ---------- POLISH: photo mode, day title card, the overseer walking through doors, dust, soft shadows, screen flashes ----------
+        /** A soft-edged shadow under a character: a few stacked, fading ellipses. */
+        private void drawSoftShadow(Graphics2D g, int x, int groundY) {
+            for (int i = 0; i < 4; i++) {
+                int grow = (3 - i) * 2;
+                g.setColor(new Color(5, 10, 16, 24));
+                g.fill(new Ellipse2D.Double(x + 1 - grow, groundY - 4 - grow / 2.0, PLAYER_WIDTH - 2 + grow * 2, 7 + grow));
+            }
+        }
+
+        // --- screen flash (a red vignette when someone dies, a warm one when someone goes home, a white shutter flash for photos)
+        private Color flashColor = Color.WHITE;
+        private long flashStartNanos = 0L, flashDurNanos = 1L;
+        private boolean flashFull = false;
+
+        private void screenFlash(Color c, long millis, boolean full) {
+            flashColor = c;
+            flashStartNanos = System.nanoTime();
+            flashDurNanos = millis * 1_000_000L;
+            flashFull = full;
+        }
+
+        private void renderFlash(Graphics2D g) {
+            if (flashStartNanos == 0L) return;
+            double t = (System.nanoTime() - flashStartNanos) / (double) flashDurNanos;
+            if (t >= 1.0) { flashStartNanos = 0L; return; }
+            float k = (float) ((1.0 - t) * (1.0 - t));
+            if (flashFull) {
+                g.setColor(new Color(flashColor.getRed(), flashColor.getGreen(), flashColor.getBlue(), Math.min(255, (int) (210 * k))));
+                g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+                return;
+            }
+            int edge = Math.min(255, (int) (190 * k));
+            java.awt.RadialGradientPaint rg = new java.awt.RadialGradientPaint(WORLD_WIDTH / 2f, WORLD_HEIGHT / 2f, WORLD_WIDTH * 0.62f,
+                    new float[]{0f, 0.55f, 1f},
+                    new Color[]{new Color(flashColor.getRed(), flashColor.getGreen(), flashColor.getBlue(), 0),
+                            new Color(flashColor.getRed(), flashColor.getGreen(), flashColor.getBlue(), (int) (edge * 0.12)),
+                            new Color(flashColor.getRed(), flashColor.getGreen(), flashColor.getBlue(), edge)});
+            g.setPaint(rg);
+            g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        }
+
+        // --- footstep dust (outdoors only)
+        private static class Dust { float x, y, vx, vy, size; long born; }
+        private final List<Dust> dust = new CopyOnWriteArrayList<>();
+        private long lastDustMillis = 0L;
+
+        private void spawnFootDust() {
+            long now = System.currentTimeMillis();
+            if (insideBuilding != null || now - lastDustMillis < 130L || dust.size() > 60) return;
+            lastDustMillis = now;
+            for (int i = 0; i < 2; i++) {
+                Dust d = new Dust();
+                d.x = overseerX + PLAYER_WIDTH / 2f + (float) (Math.random() - 0.5) * 8f;
+                d.y = overseerY + PLAYER_HEIGHT - 2f;
+                d.vx = (float) (Math.random() - 0.5) * 0.35f;
+                d.vy = -0.12f - (float) Math.random() * 0.12f;
+                d.size = 2.5f + (float) Math.random() * 2f;
+                d.born = now;
+                dust.add(d);
+            }
+        }
+
+        private void renderDust(Graphics2D g) {
+            if (dust.isEmpty()) return;
+            long now = System.currentTimeMillis();
+            dust.removeIf(d -> now - d.born > 650L);
+            boolean night = darkness() > 0.4;
+            for (Dust d : dust) {
+                double age = (now - d.born) / 650.0;
+                float px = d.x + d.vx * (now - d.born) / 16f, py = d.y + d.vy * (now - d.born) / 16f;
+                float r = d.size * (0.7f + (float) age * 1.3f);
+                g.setColor(new Color(night ? 150 : 205, night ? 150 : 190, night ? 160 : 160, (int) (150 * (1 - age))));
+                g.fill(new Ellipse2D.Double(px - r, py - r * 0.7, r * 2, r * 1.4));
+            }
+        }
+
+        // --- the overseer walks up the steps and through the door (wards and the storage room), like the guards do
+        private long overseerDoorUntil = 0L;
+        private String overseerEnterName = null;
+        private int exitAnimDoor = -1;
+
+        private boolean overseerAtDoor() {
+            return overseerDoorUntil == Long.MAX_VALUE || System.currentTimeMillis() < overseerDoorUntil || overseerEnterName != null;
+        }
+
+        /** Where a person stands on the pavement in front of door 0 / 1 (wards) or 2 (storage room). */
+        private float[] doorStand(int door) {
+            if (door == 2) return new float[]{TRASH_DOOR_X, TRASH_DOOR_Y};
+            return new float[]{door == 1 ? door2X : door1X, door1Y + 30};
+        }
+
+        private void addOverseerDoorEvent(int door, boolean enter, float x, float y) {
+            DoorEvent e = new DoorEvent();
+            e.actor = null;
+            e.overseer = true;
+            e.ward = door;
+            e.enter = enter;
+            e.start = System.currentTimeMillis();
+            e.x = x;
+            e.y = y;
+            e.tx = doorStand(door)[0];
+            doorEvents.add(e);
+        }
+
+        private void overseerWalkIntoDoor(int door) {
+            overseerEnterName = buildingNames[door];
+            overseerDoorUntil = System.currentTimeMillis() + (long) (WARD_DOOR_MILLIS * 0.72);
+            addOverseerDoorEvent(door, true, overseerX, overseerY);
+            talkTarget = null;
+            playSound("step");
+        }
+
+        private void updateOverseerDoor() {
+            if (overseerEnterName != null && System.currentTimeMillis() >= overseerDoorUntil) {
+                String name = overseerEnterName;
+                overseerEnterName = null;
+                overseerDoorUntil = Long.MAX_VALUE;          // stays out of sight while the screen fades to the inside
+                enterBuilding(name);
+            } else if (overseerDoorUntil == Long.MAX_VALUE && exitAnimDoor < 0 && !transitionActive()) {
+                overseerDoorUntil = 0L;                      // safety: never stay hidden
+            }
+        }
+
+        /** Called while a transition runs: once the screen starts to clear after leaving a building, the overseer steps out of the door. */
+        private void updateExitAnim() {
+            if (exitAnimDoor < 0) return;
+            boolean reveal = !transitionActive()
+                    || System.nanoTime() - transitionStartNanos >= TRANSITION_FADE_NANOS + TRANSITION_HOLD_NANOS - 120_000_000L;
+            if (!reveal) return;
+            float[] st = doorStand(exitAnimDoor);
+            addOverseerDoorEvent(exitAnimDoor, false, st[0], st[1]);
+            overseerDoorUntil = System.currentTimeMillis() + WARD_DOOR_MILLIS;
+            exitAnimDoor = -1;
+        }
+
+        // --- the DAY title card at the start of every day
+        private boolean dayCardPending = false;
+        private long dayCardStartNanos = 0L;
+        private int dayCardDay = 0;
+        private static final long DAY_CARD_NANOS = 2_800_000_000L;
+
+        private void renderDayCard(Graphics2D g) {
+            if (dayCardStartNanos == 0L) return;
+            long el = System.nanoTime() - dayCardStartNanos;
+            if (el >= DAY_CARD_NANOS) { dayCardStartNanos = 0L; return; }
+            double t = el / (double) DAY_CARD_NANOS;
+            double a = t < 0.14 ? t / 0.14 : t > 0.78 ? (1 - t) / 0.22 : 1.0;
+            a = Math.max(0, Math.min(1, a));
+            double slide = (1 - Math.min(1, t / 0.2)) * 40;                     // the text slides in from the left
+            Graphics2D gg = (Graphics2D) g.create();
+            int cy = 250;
+            gg.setPaint(new GradientPaint(0, cy - 70, new Color(8, 14, 22, 0), 0, cy, new Color(8, 14, 22, (int) (190 * a))));
+            gg.fillRect(0, cy - 70, WORLD_WIDTH, 70);
+            gg.setPaint(new GradientPaint(0, cy, new Color(8, 14, 22, (int) (190 * a)), 0, cy + 90, new Color(8, 14, 22, 0)));
+            gg.fillRect(0, cy, WORLD_WIDTH, 90);
+            gg.setColor(new Color(245, 200, 112, (int) (230 * a)));
+            gg.fillRect((int) (WORLD_WIDTH / 2 - 150 + slide), cy - 28, 300, 2);
+            gg.fillRect((int) (WORLD_WIDTH / 2 - 150 - slide), cy + 38, 300, 2);
+            gg.setFont(new Font("SansSerif", Font.BOLD, 60));
+            String big = "DAY " + dayCardDay;
+            int bw = gg.getFontMetrics().stringWidth(big);
+            gg.setColor(new Color(0, 0, 0, (int) (150 * a)));
+            gg.drawString(big, (int) (WORLD_WIDTH / 2 - bw / 2 + slide) + 3, cy + 23);
+            gg.setColor(new Color(255, 244, 220, (int) (255 * a)));
+            gg.drawString(big, (int) (WORLD_WIDTH / 2 - bw / 2 + slide), cy + 20);
+            gg.setFont(new Font("SansSerif", Font.PLAIN, 15));
+            String sub = (endlessMode ? "Endless mode" : "Day " + dayCardDay + " of " + WIN_DAYS)
+                    + "   -   saved " + dischargedCount + "/" + WIN_DISCHARGED + "   -   lost " + lostCount + "/" + LOSE_DEATHS;
+            int sw2 = gg.getFontMetrics().stringWidth(sub);
+            gg.setColor(new Color(190, 214, 226, (int) (230 * a)));
+            gg.drawString(sub, (int) (WORLD_WIDTH / 2 - sw2 / 2 - slide), cy + 62);
+            gg.dispose();
+        }
+
+        // --- photo mode: P hides the HUD, C saves a PNG of the view to ~/.quarantine_haven/photos
+        private boolean photoMode = false;
+        private boolean photoSnapRequested = false;
+        private String photoMsg = "";
+        private long photoMsgUntil = 0L;
+
+        private boolean photoModeBlocked() {
+            return cardOpen() || endScreenOpen || pauseMenuOpen || talkTarget != null || callMenuOpen
+                    || hirePanelOpen || storagePanelOpen || transitionActive();
+        }
+
+        private void togglePhotoMode() {
+            if (photoMode) { photoMode = false; return; }
+            if (photoModeBlocked()) return;
+            photoMode = true;
+            photoMsg = "";
+        }
+
+        private void takePhoto() {
+            if (!photoMode || photoSnapRequested) return;
+            photoSnapRequested = true;
+        }
+
+        private void savePhoto(int sw, int sh) {
+            try {
+                BufferedImage img = new BufferedImage(sw, sh, BufferedImage.TYPE_INT_RGB);
+                Graphics2D ig = img.createGraphics();
+                drawFrameFull(ig, sw, sh, true);
+                ig.dispose();
+                double scale = Math.min(sw / (double) WORLD_WIDTH, sh / (double) WORLD_HEIGHT);
+                int w = (int) Math.round(WORLD_WIDTH * scale), h = (int) Math.round(WORLD_HEIGHT * scale);
+                int ox = Math.max(0, (sw - w) / 2), oy = Math.max(0, (sh - h) / 2);
+                BufferedImage crop = img.getSubimage(ox, oy, Math.min(w, sw - ox), Math.min(h, sh - oy));
+                Path dir = Paths.get(System.getProperty("user.home"), ".quarantine_haven", "photos");
+                Files.createDirectories(dir);
+                String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(new java.util.Date());
+                Path file = dir.resolve("photo_" + stamp + ".png");
+                ImageIO.write(crop, "png", file.toFile());
+                photoMsg = "Saved  " + file.getFileName() + "   (in " + dir + ")";
+                screenFlash(Color.WHITE, 280L, true);
+                playSound("event");
+            } catch (Exception ex) {
+                photoMsg = "Could not save the photo.";
+            }
+            photoMsgUntil = System.currentTimeMillis() + 4500L;
+        }
+
+        private void renderPhotoHint(Graphics2D g) {
+            String text = System.currentTimeMillis() < photoMsgUntil ? photoMsg : "PHOTO MODE      C  take photo      P  exit";
+            g.setFont(new Font("SansSerif", Font.BOLD, 13));
+            int w = g.getFontMetrics().stringWidth(text) + 32;
+            g.setColor(new Color(8, 14, 22, 190));
+            g.fillRoundRect(WORLD_WIDTH / 2 - w / 2, 14, w, 28, 14, 14);
+            g.setColor(new Color(255, 255, 255, 50));
+            g.drawRoundRect(WORLD_WIDTH / 2 - w / 2, 14, w, 28, 14, 14);
+            g.setColor(new Color(236, 241, 238));
+            g.drawString(text, WORLD_WIDTH / 2 - w / 2 + 16, 33);
         }
 
         // ---------- DEMO MODE: a scripted showcase for presentations (own entry in the main menu, never touches the real save) ----------
@@ -9911,8 +10182,7 @@ public class Program {
             int groundY = y + PLAYER_HEIGHT;
             int drawX = x + PLAYER_WIDTH / 2 - width / 2;
             int drawY = groundY - height;
-            g.setColor(new Color(5, 10, 16, 78));
-            g.fill(new Ellipse2D.Double(x + 1, groundY - 4, PLAYER_WIDTH - 2, 7));
+            drawSoftShadow(g, x, groundY);
             g.drawImage(frame, drawX, drawY, width, height, null);
         }
 
@@ -9924,8 +10194,7 @@ public class Program {
             int groundY = y + PLAYER_HEIGHT;
             int drawX = x + PLAYER_WIDTH / 2 - width / 2;
             int drawY = groundY - height + bob;
-            g.setColor(new Color(5, 10, 16, 78));
-            g.fill(new Ellipse2D.Double(x + 1, groundY - 4, PLAYER_WIDTH - 2, 7));
+            drawSoftShadow(g, x, groundY);
             g.drawImage(sprite, drawX, drawY, width, height, null);
         }
 
