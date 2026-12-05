@@ -353,6 +353,7 @@ public class Program {
         private final List<PatientData> isolationWard = new CopyOnWriteArrayList<>();   // sick residents kept apart (not in `patients`)
         private long nextContagionMillis = 0L, lastInfectNoticeMillis = 0L;
         private int infectionsToday = 0, infectionsTotal = 0;
+        private int peakSick = 0, peakSickDay = 0;      // most residents sick at the same time, and the day it happened
         private final List<int[]> history = new ArrayList<>();   // per finished day: day, saved, lost, infections, score, food, water, medicine, masks
         private final List<int[]> samples = new ArrayList<>();   // every 10 s: elapsed seconds, food, water, medicine, score, masks
         private int historyLastDay = 0;
@@ -582,6 +583,9 @@ public class Program {
 
         /** Keeps the run's numbers for the end-of-run report. */
         private void sampleStats() {
+            int sickNow = 0;
+            for (PatientData p : patients) if (contagious(p)) sickNow++;
+            if (sickNow > peakSick) { peakSick = sickNow; peakSickDay = day; }
             if (secondsRemaining % 10 != 0) return;
             int x = (day - 1) * DAY_DURATION_SECONDS + (DAY_DURATION_SECONDS - secondsRemaining);
             samples.add(new int[]{x, food + storedStock[0], water + storedStock[1], medicine + storedStock[2], score, masks});
@@ -1586,6 +1590,24 @@ public class Program {
             }
         }
 
+        /** One line about the run's hardest day and one about its best day, for the end screen. */
+        private String[] bestMomentLines() {
+            int lostThatDay = 0;
+            for (int[] h : history) if (h[0] == peakSickDay) lostThatDay = h[2];
+            String hard;
+            if (peakSick >= 1) {
+                hard = "Hardest day: Day " + peakSickDay + " - " + peakSick + " sick at once" + (lostThatDay > 0 ? ", " + lostThatDay + " lost" : "");
+            } else {
+                int worstDay = 0, worstLost = 0;
+                for (int[] h : history) if (h[2] > worstLost) { worstLost = h[2]; worstDay = h[0]; }
+                hard = worstLost > 0 ? "Hardest day: Day " + worstDay + " - " + worstLost + " lost" : "Hardest day: none - nobody even got sick";
+            }
+            int bestDay = 0, bestSaved = 0;
+            for (int[] h : history) if (h[1] > bestSaved) { bestSaved = h[1]; bestDay = h[0]; }
+            String best = bestSaved > 0 ? "Best day: Day " + bestDay + " - " + bestSaved + (bestSaved == 1 ? " resident" : " residents") + " went home" : "Best day: none yet";
+            return new String[]{hard, best};
+        }
+
         private void renderEndScreen(Graphics2D g) {
             g.setColor(new Color(0, 0, 0, 205));
             g.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
@@ -1644,6 +1666,13 @@ public class Program {
             g.setFont(new Font("SansSerif", Font.BOLD, 13));
             g.setColor(new Color(244, 183, 127));
             g.drawString("BEST SCORE  " + String.format("%,d", bestScore), px + 30, py + 256);
+            g.setFont(new Font("SansSerif", Font.BOLD, 12));
+            String[] moments = bestMomentLines();
+            for (int mi = 0; mi < moments.length; mi++) {
+                g.setColor(mi == 0 ? new Color(240, 150, 125) : new Color(160, 235, 180));
+                g.drawString(moments[mi], px + panelW - 30 - g.getFontMetrics().stringWidth(moments[mi]), py + 244 + mi * 18);
+            }
+            g.setFont(new Font("SansSerif", Font.BOLD, 13));
             if (endNewBest) {
                 int a = 170 + (int) (85 * Math.sin(System.currentTimeMillis() / 220.0));
                 g.setColor(new Color(255, 226, 120, Math.max(0, Math.min(255, a))));
@@ -1966,6 +1995,8 @@ public class Program {
             boolean inStorage = false;    // inside building 3 (the storage room), bagging the trash
             boolean carrying = false;     // walking the bagged trash out to the pile
             long storageStartMillis = 0L;
+            float storageX, storageY;     // where he is inside the storage room while on a trash run
+            int storageBags = 3;          // bags still waiting on the floor
             int doorPhase = 0;            // 1 = stepping into the storage room door, 2 = stepping back out with the bag
             long doorPhaseStart = 0L;
             PatientData escortTarget = null;   // runaway being chased (taskState 6) / escorted (taskState 7)
@@ -4852,7 +4883,7 @@ public class Program {
                     open = Math.max(open, o);
                 } else if (gd.inStorage) {
                     inside = true;
-                    progress = Math.min(1.0, (now - gd.storageStartMillis) / (double) STORAGE_COLLECT_MILLIS);
+                    progress = Math.min(1.0, (now - gd.storageStartMillis) / (double) storageTotalMillis());
                 }
             }
             Rectangle d = STORAGE_DOOR;
@@ -4895,6 +4926,141 @@ public class Program {
             gg.dispose();
         }
 
+
+        // ---------- a guard's trash run INSIDE the storage room: walks in from the exit door, bags the trash, walks back out ----------
+        private List<float[]> storageRoute = null;       // waypoints from the exit door to the bagging spot
+        private float[] storageRouteCum = null;
+        private float storageRouteLen = 0f, storageBagX = 520f, storageBagY = 468f;
+        private static final float STORAGE_GUARD_SPEED = 95f;      // pixels per second
+
+        private boolean storageFree(int x, int y) {
+            Rectangle b = actorBoundsAt(x, y);
+            return b.x >= 0 && b.y >= 0 && b.x + b.width <= WORLD_WIDTH && b.y + b.height <= WORLD_HEIGHT && !intersectsAny(b, storageSolids);
+        }
+
+        private boolean storageLineFree(float x0, float y0, float x1, float y1) {
+            float d = (float) Math.hypot(x1 - x0, y1 - y0);
+            int n = Math.max(1, (int) (d / 3f));
+            for (int i = 0; i <= n; i++) {
+                if (!storageFree(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n))) return false;
+            }
+            return true;
+        }
+
+        /** Works out (once) a clear walking route round the racks from the exit door to the spot nearest the trash. */
+        private void ensureStorageRoute() {
+            if (storageRoute != null) return;
+            final int S = 6;
+            int cols = WORLD_WIDTH / S + 1, rows = WORLD_HEIGHT / S + 1;
+            int sx = storageSpawnX / S, sy = storageSpawnY / S;
+            int[] parent = new int[cols * rows];
+            java.util.Arrays.fill(parent, -2);
+            java.util.ArrayDeque<Integer> queue = new java.util.ArrayDeque<>();
+            parent[sy * cols + sx] = -1;
+            queue.add(sy * cols + sx);
+            int best = sy * cols + sx;
+            double bestD = Double.MAX_VALUE;
+            int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+            while (!queue.isEmpty()) {
+                int cur = queue.poll();
+                int cx = cur % cols, cy = cur / cols;
+                double d = Math.hypot(cx * S - storageBagX, cy * S - storageBagY);
+                if (d < bestD) { bestD = d; best = cur; }
+                for (int[] dd : dirs) {
+                    int nx = cx + dd[0], ny = cy + dd[1];
+                    if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || parent[ny * cols + nx] != -2) continue;
+                    if (!storageFree(nx * S, ny * S)) continue;
+                    if (dd[0] != 0 && dd[1] != 0 && (!storageFree((cx + dd[0]) * S, cy * S) || !storageFree(cx * S, (cy + dd[1]) * S))) continue;   // no cutting corners
+                    parent[ny * cols + nx] = cur;
+                    queue.add(ny * cols + nx);
+                }
+            }
+            List<float[]> raw = new ArrayList<>();
+            for (int cur = best; cur != -1; cur = parent[cur]) raw.add(0, new float[]{(cur % cols) * S, (cur / cols) * S});
+            raw.set(0, new float[]{storageSpawnX, storageSpawnY});
+            List<float[]> route = new ArrayList<>();                    // string-pull: skip waypoints that have a clear straight line
+            route.add(raw.get(0));
+            int i = 0;
+            while (i < raw.size() - 1) {
+                int j = raw.size() - 1;
+                while (j > i + 1 && !storageLineFree(raw.get(i)[0], raw.get(i)[1], raw.get(j)[0], raw.get(j)[1])) j--;
+                route.add(raw.get(j));
+                i = j;
+            }
+            storageRouteCum = new float[route.size()];
+            for (int k = 1; k < route.size(); k++) {
+                storageRouteCum[k] = storageRouteCum[k - 1] + (float) Math.hypot(route.get(k)[0] - route.get(k - 1)[0], route.get(k)[1] - route.get(k - 1)[1]);
+            }
+            storageRouteLen = storageRouteCum[route.size() - 1];
+            float[] end = route.get(route.size() - 1);
+            storageBagX = end[0];
+            storageBagY = end[1];
+            storageRoute = route;
+        }
+
+        private long storageWalkMillis() {
+            ensureStorageRoute();
+            return Math.max(700L, (long) (storageRouteLen / STORAGE_GUARD_SPEED * 1000f));
+        }
+
+        private long storageTotalMillis() {
+            return 2 * storageWalkMillis() + STORAGE_COLLECT_MILLIS;
+        }
+
+        /** Where the route is after walking dist pixels, and which way he is heading. */
+        private float[] storageRoutePoint(float dist) {
+            dist = Math.max(0f, Math.min(storageRouteLen, dist));
+            for (int k = 1; k < storageRoute.size(); k++) {
+                if (dist <= storageRouteCum[k] || k == storageRoute.size() - 1) {
+                    float[] a = storageRoute.get(k - 1), b = storageRoute.get(k);
+                    float seg = Math.max(0.001f, storageRouteCum[k] - storageRouteCum[k - 1]);
+                    float t = Math.max(0f, Math.min(1f, (dist - storageRouteCum[k - 1]) / seg));
+                    return new float[]{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, b[0] - a[0], b[1] - a[1]};
+                }
+            }
+            float[] e = storageRoute.get(storageRoute.size() - 1);
+            return new float[]{e[0], e[1], 0f, 1f};
+        }
+
+        /** Moves the guard through his trash run inside the storage room. Returns false when the run is over and he should leave. */
+        private boolean updateStorageGuard(GuardData g) {
+            ensureStorageRoute();
+            long el = System.currentTimeMillis() - g.storageStartMillis;
+            long walk = storageWalkMillis(), bag = STORAGE_COLLECT_MILLIS;
+            if (el >= 2 * walk + bag) return false;
+            boolean walking;
+            float[] pt;
+            boolean back = false;
+            if (el < walk) {
+                pt = storageRoutePoint(storageRouteLen * el / walk);
+                walking = true;
+                g.carrying = false;
+                g.storageBags = 3;
+            } else if (el < walk + bag) {
+                pt = storageRoutePoint(storageRouteLen);
+                walking = false;
+                g.carrying = false;
+                g.storageBags = 3 - Math.min(3, (int) (3 * (el - walk) / bag));        // he bags them one by one
+                g.facing = FACE_RIGHT;
+            } else {
+                pt = storageRoutePoint(storageRouteLen * (1f - (float) (el - walk - bag) / walk));
+                walking = true;
+                back = true;
+                g.carrying = true;                                                     // the full bag in his hands
+                g.storageBags = 0;
+            }
+            g.storageX = pt[0];
+            g.storageY = pt[1];
+            if (walking) {
+                float dx = back ? -pt[2] : pt[2], dy = back ? -pt[3] : pt[3];
+                g.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? FACE_LEFT : FACE_RIGHT) : (dy < 0 ? FACE_UP : FACE_DOWN);
+                long nn = System.nanoTime();
+                if (nn - g.lastMoveNanos > GUARD_WALK_HOLD_NANOS) g.walkStartNanos = nn;
+                g.lastMoveNanos = nn;
+            }
+            return true;
+        }
+
         private void updateGuard(GuardData g) {
             if (g == talkTarget) return;
             if (g.entering) {
@@ -4920,10 +5086,11 @@ public class Program {
                 }
                 return;
             }
-            if (g.inStorage) {   // out of sight inside building 3
-                if (System.currentTimeMillis() - g.storageStartMillis >= STORAGE_COLLECT_MILLIS) {
+            if (g.inStorage) {   // inside building 3: walks in from the exit door, bags the trash, walks back out
+                if (!updateStorageGuard(g)) {
                     g.inStorage = false;
                     g.carrying = true;
+                    g.storageBags = 3;
                     g.taskState = 3;
                     g.posX = TRASH_DOOR_X;
                     g.currentY = TRASH_DOOR_Y;
@@ -6684,10 +6851,25 @@ public class Program {
             // a guard on a trash run bags rubbish in here
             for (GuardData guard : guards) {
                 if (!guard.inStorage) continue;
-                int gx = 520, gy = 468;
-                drawStackedTrash(g, gx + 34, gy + 22, 3);
-                guard.facing = FACE_DOWN;
-                renderGuardian(g, gx, gy, nameOf(guard) + " - bagging trash", guard);
+                ensureStorageRoute();
+                long el = System.currentTimeMillis() - guard.storageStartMillis, total = storageTotalMillis(), walkMs = storageWalkMillis();
+                int bx = (int) storageBagX, by = (int) storageBagY;
+                if (guard.storageBags > 0) drawStackedTrash(g, bx + 30, by + 22, guard.storageBags);    // the bags waiting on the floor
+                boolean bagging = el >= walkMs && el < walkMs + STORAGE_COLLECT_MILLIS;
+                String what = el < walkMs ? " - heading to the trash" : bagging ? " - bagging trash" : " - carrying it out";
+                double alpha = Math.max(0.0, Math.min(1.0, Math.min(el / 450.0, (total - el) / 450.0)));   // steps in / out of the doorway
+                Graphics2D gg = (Graphics2D) g.create();
+                gg.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (float) alpha));
+                int gx = (int) guard.storageX, gy = (int) guard.storageY + (bagging ? (int) Math.round(Math.abs(Math.sin(el / 170.0)) * 3) : 0);   // bobs while bagging
+                renderGuardian(gg, gx, gy, nameOf(guard) + what, guard);
+                gg.dispose();
+                if (bagging) {
+                    double pr = (el - walkMs) / (double) STORAGE_COLLECT_MILLIS;
+                    g.setColor(new Color(10, 20, 28, 220));
+                    g.fillRoundRect(gx - 6, gy - 20, 36, 7, 4, 4);
+                    g.setColor(new Color(244, 153, 75));
+                    g.fillRoundRect(gx - 5, gy - 19, (int) Math.round(34 * pr), 5, 3, 3);
+                }
                 break;
             }
             renderOverseer(g, overseerX, overseerY);
@@ -7994,11 +8176,14 @@ public class Program {
             overseerEnterName = buildingNames[door];
             overseerDoorUntil = System.currentTimeMillis() + (long) (WARD_DOOR_MILLIS * 0.72);
             addOverseerDoorEvent(door, true, overseerX, overseerY);
+            overseerFacing = FACE_UP;                         // walk up the steps with the walking animation
+            overseerWalkStartNanos = System.nanoTime();
             talkTarget = null;
             playSound("step");
         }
 
         private void updateOverseerDoor() {
+            if (overseerAtDoor()) overseerLastMoveNanos = System.nanoTime();     // keep the walk cycle running through the door
             if (overseerEnterName != null && System.currentTimeMillis() >= overseerDoorUntil) {
                 String name = overseerEnterName;
                 overseerEnterName = null;
@@ -8017,6 +8202,8 @@ public class Program {
             if (!reveal) return;
             float[] st = doorStand(exitAnimDoor);
             addOverseerDoorEvent(exitAnimDoor, false, st[0], st[1]);
+            overseerFacing = FACE_DOWN;                       // step out and walk down the steps
+            overseerWalkStartNanos = System.nanoTime();
             overseerDoorUntil = System.currentTimeMillis() + WARD_DOOR_MILLIS;
             exitAnimDoor = -1;
         }
@@ -9311,6 +9498,7 @@ public class Program {
             samples.clear();
             historyLastDay = 0;
             infectionsToday = infectionsTotal = 0;
+            peakSick = peakSickDay = 0;
             endReportOpen = false;
             secondsRemaining = DAY_DURATION_SECONDS;
             lastTickTime = now;
@@ -9457,6 +9645,8 @@ public class Program {
                 put(pr, "masks", masks);
                 put(pr, "infectionsToday", infectionsToday);
                 put(pr, "infectionsTotal", infectionsTotal);
+                put(pr, "peakSick", peakSick);
+                put(pr, "peakSickDay", peakSickDay);
                 put(pr, "historyLastDay", historyLastDay);
                 StringBuilder hb = new StringBuilder();
                 for (int[] h : history) { if (hb.length() > 0) hb.append(';'); for (int hi = 0; hi < h.length; hi++) hb.append(hi > 0 ? "," : "").append(h[hi]); }
@@ -9605,6 +9795,8 @@ public class Program {
                 masks = getI(pr, "masks", 4);
                 infectionsToday = getI(pr, "infectionsToday", 0);
                 infectionsTotal = getI(pr, "infectionsTotal", 0);
+                peakSick = getI(pr, "peakSick", 0);
+                peakSickDay = getI(pr, "peakSickDay", 0);
                 historyLastDay = getI(pr, "historyLastDay", 0);
                 history.clear();
                 samples.clear();
