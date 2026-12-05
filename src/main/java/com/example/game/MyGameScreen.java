@@ -208,7 +208,7 @@ public class MyGameScreen extends GameScreen {
         overlay = Overlay.NONE;
         try {
             for (Object screen : Game.screens().getAll()) {
-                if (screen instanceof Program.ShelterScreen) ((Program.ShelterScreen) screen).startDemo();
+                if (screen instanceof ShelterScreen) ((ShelterScreen) screen).startDemo();
             }
         } catch (Throwable t) {
             // fall back to simply opening the shelter
@@ -219,8 +219,8 @@ public class MyGameScreen extends GameScreen {
     private void leaveDemoIfRunning() {
         try {
             for (Object screen : Game.screens().getAll()) {
-                if (screen instanceof Program.ShelterScreen && ((Program.ShelterScreen) screen).isDemo()) {
-                    ((Program.ShelterScreen) screen).leaveDemo();
+                if (screen instanceof ShelterScreen && ((ShelterScreen) screen).isDemo()) {
+                    ((ShelterScreen) screen).leaveDemo();
                 }
             }
         } catch (Throwable t) {
@@ -233,8 +233,8 @@ public class MyGameScreen extends GameScreen {
         overlay = Overlay.NONE;
         try {
             for (Object screen : Game.screens().getAll()) {
-                if (screen instanceof Program.ShelterScreen) {
-                    ((Program.ShelterScreen) screen).startNewGame();
+                if (screen instanceof ShelterScreen) {
+                    ((ShelterScreen) screen).startNewGame();
                 }
             }
         } catch (Throwable t) {
