@@ -204,6 +204,8 @@ public class ShelterScreen extends ShelterShowcase {
         bindKey(KeyEvent.VK_4, e -> { if (!hirePanelOpen) openCallMenu(); });
         bindKey(KeyEvent.VK_PERIOD, e -> { if (demoMode && !hirePanelOpen && !storagePanelOpen) demoNextScene(); });
         bindKey(KeyEvent.VK_N, e -> { minimapOn = !minimapOn; tutZoomPressed = true; });
+        bindKey(KeyEvent.VK_Z, e -> changeZoom(1));       // Z = zoom in, X = zoom out (the mouse wheel does the same)
+        bindKey(KeyEvent.VK_X, e -> changeZoom(-1));
         bindKey(KeyEvent.VK_F, e -> { if (!hirePanelOpen && !storagePanelOpen) useTool(); });
         bindKey(KeyEvent.VK_5, e -> { if (!hirePanelOpen) orderPatientsBackToRooms(); });
         // H toggles the hire panel once per physical press: OS key-repeat fires onKeyPressed over and over while held, which made the panel flicker.
@@ -327,9 +329,21 @@ public class ShelterScreen extends ShelterShowcase {
         }
     }
 
+    private boolean wheelHooked = false;
+    private volatile long lastRenderNanos = 0L;
+
     @Override
     public void render(Graphics2D g) {
         super.render(g);
+        lastRenderNanos = System.nanoTime();
+        if (!wheelHooked && Game.window().getRenderComponent() != null) {
+            wheelHooked = true;       // mouse wheel: roll up to zoom in, down to zoom out (not while a menu or card is open, or another screen is showing)
+            Game.window().getRenderComponent().addMouseWheelListener(ev -> {
+                if (!zoomAllowed() || System.nanoTime() - lastRenderNanos > 300_000_000L) return;
+                int notches = ev.getWheelRotation();
+                if (notches != 0) changeZoom(notches < 0 ? 1 : -1);
+            });
+        }
         int screenWidth = Game.window().getRenderComponent().getWidth();
         int screenHeight = Game.window().getRenderComponent().getHeight();
         if (screenWidth <= 0 || screenHeight <= 0) return;

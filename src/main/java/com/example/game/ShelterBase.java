@@ -710,8 +710,10 @@ abstract class ShelterBase extends GameScreen {
     boolean minimapOn = true;
 
     // ---------- FOLLOW CAMERA (zoomed in, outside and inside) ----------
-    static final double[] ZOOM_LEVELS = {1.8};     // always zoomed in
-    static int zoomIndex = 0;
+    static final double ZOOM_MIN = 1.0, ZOOM_MAX = 3.0, ZOOM_STEP = 0.2;     // 1.0 = whole map on screen
+    static double zoomTarget = 1.8;                // where the player set the zoom (mouse wheel, Z / X)
+    static double zoomShown = 1.8;                 // what is on screen right now; glides toward zoomTarget
+    long zoomLastNanos = 0L;
     double camX = 0, camY = 0;
     long camLastNanos = 0L;
     String camKey = "";

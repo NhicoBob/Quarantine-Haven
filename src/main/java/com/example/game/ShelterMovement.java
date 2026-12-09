@@ -137,37 +137,65 @@ abstract class ShelterMovement extends ShelterStaff {
         int dir = ped.movingRight ? 1 : -1;
         Graphics2D u = (Graphics2D) g.create();
         int hx = cx + dir * 10, hy = top + 38;                  // the gripping hand (side view: just in front of the torso)
-        u.rotate(0.10 * dir, hx, hy);                           // the whole umbrella leans about the hand
         if (ped.umbrella >= 0) {
+            // pixel-art umbrella: everything is built from 2x2 "dots" (no arcs, no rotation, no smoothing), leaning into the wind in whole-dot steps
             Color[] c = UMBRELLA_COLORS[ped.umbrella];
+            Color ink = new Color(16, 14, 18);
+            Color hi = new Color((c[0].getRed() * 3 + 255 * 2) / 5, (c[0].getGreen() * 3 + 255 * 2) / 5, (c[0].getBlue() * 3 + 255 * 2) / 5);
+            final int HW = 11, H = 8;                           // canopy: up to 23 dots wide, 8 dots tall
             int baseY = top + 1;                                // canopy rim sits just above the head
-            int ux = hx;                                        // the pole runs straight up from the hand through the canopy centre
-            u.setStroke(new BasicStroke(3f));
-            u.setColor(new Color(16, 14, 18));
-            u.drawLine(ux, baseY - 15, ux, hy + 5);             // pole outline
-            u.setStroke(new BasicStroke(1.5f));
-            u.setColor(new Color(92, 88, 98));
-            u.drawLine(ux, baseY - 14, ux, hy + 4);             // pole
-            u.setStroke(new BasicStroke(1f));
-            java.awt.geom.Arc2D canopy = new java.awt.geom.Arc2D.Double(ux - 22, baseY - 16, 44, 32, 0, 180, java.awt.geom.Arc2D.CHORD);
-            u.setColor(new Color(16, 14, 18));
-            u.fill(new java.awt.geom.Arc2D.Double(ux - 23, baseY - 17, 46, 34, 0, 180, java.awt.geom.Arc2D.CHORD));
-            u.setColor(c[0]);
-            u.fill(canopy);
-            u.setColor(c[1]);
-            for (int i = -2; i <= 2; i++) u.drawLine(ux + i * 8, baseY, ux + i * 4, baseY - 15 + Math.abs(i) * 3);   // ribs
-            for (int i = -2; i < 2; i++) u.fillOval(ux - 22 + (i + 2) * 11, baseY - 2, 11, 5);                      // scalloped edge
-            u.setColor(new Color(255, 255, 255, 60));
-            u.fillArc(ux - 16, baseY - 13, 18, 14, 40, 90);
+            int topY = baseY - H * 2;
+            int lean = dir * 4;                                 // how far the canopy top leans from the hand
+            // the pole: a stair-stepped line from the hand up to the canopy
+            u.setColor(new Color(96, 92, 104));
+            for (int y = topY - 2; y <= hy + 4; y += 2) {
+                int sh = (int) Math.round(lean * (double) (hy - Math.max(y, baseY)) / (hy - baseY) / 2.0) * 2;
+                u.fillRect(hx + sh - 1, y, 2, 2);
+            }
+            int ox = hx + lean - 1;                             // x of the canopy's centre dot (column 0)
+            boolean[][] in = new boolean[H][2 * HW + 1];
+            for (int r = 0; r < H; r++) {
+                double dy = (H - r - 0.5) / H;
+                int hw = (int) Math.round(HW * Math.sqrt(1 - dy * dy));
+                for (int col = -hw; col <= hw; col++) in[r][col + HW] = true;
+            }
+            for (int r = 0; r < H; r++) {
+                for (int col = -HW; col <= HW; col++) {
+                    if (!in[r][col + HW]) continue;
+                    boolean edge = r == H - 1 || r == 0 || col == -HW || col == HW || !in[r][col + HW - 1] || !in[r][col + HW + 1]
+                            || (r > 0 && !in[r - 1][col + HW]);
+                    u.setColor(edge ? ink : c[0]);
+                    u.fillRect(ox + col * 2, topY + r * 2, 2, 2);
+                }
+            }
+            u.setColor(c[1]);                                   // ribs run from the tip to the rim
+            for (int rib = -8; rib <= 8; rib += 4) {
+                for (int r = 1; r < H - 1; r++) {
+                    int col = (int) Math.round(rib * (double) r / (H - 1));
+                    if (in[r][col + HW] && in[r][Math.max(0, col + HW - 1)] && in[r][Math.min(2 * HW, col + HW + 1)])
+                        u.fillRect(ox + col * 2, topY + r * 2, 2, 2);
+                }
+            }
+            u.setColor(hi);                                     // a little shine, up on the left
+            int[][] shine = {{2, -6}, {2, -5}, {3, -7}, {3, -6}};
+            for (int[] sp : shine) if (in[sp[0]][sp[1] + HW]) u.fillRect(ox + sp[1] * 2, topY + sp[0] * 2, 2, 2);
+            for (int col = -HW + 1; col <= HW - 1; col++) {     // scalloped rim: a little bump hangs between every two ribs
+                int m = Math.floorMod(col, 4);
+                if (m == 0 || !in[H - 1][col + HW]) continue;
+                u.setColor(m == 2 ? c[0] : ink);
+                u.fillRect(ox + col * 2, topY + H * 2, 2, 2);
+                if (m == 2) { u.setColor(ink); u.fillRect(ox + col * 2, topY + H * 2 + 2, 2, 2); }
+            }
+            u.setColor(ink);                                    // tip on top
+            u.fillRect(ox, topY - 4, 2, 2);
             // J-shaped handle below the hand, then the fist wrapped round the pole
-            u.setStroke(new BasicStroke(2f));
-            u.setColor(new Color(16, 14, 18));
-            u.drawArc(ux - (dir > 0 ? 0 : 5), hy + 2, 5, 6, 180, 180);
-            u.setStroke(new BasicStroke(1f));
+            u.setColor(new Color(28, 24, 30));
+            u.fillRect(hx - 1, hy + 3, 2, 4);
+            u.fillRect(hx + (dir > 0 ? 1 : -3), hy + 5, 2, 2);
             u.setColor(new Color(20, 16, 16));
-            u.fillRect(ux - 3, hy - 3, 6, 6);
+            u.fillRect(hx - 3, hy - 3, 6, 6);
             u.setColor(new Color(236, 196, 160));
-            u.fillRect(ux - 2, hy - 2, 4, 4);
+            u.fillRect(hx - 2, hy - 2, 4, 4);
         } else if (ped.umbrella == -1) {
             u.setColor(new Color(20, 20, 24));
             u.fillRect(cx - 12, top + 1, 26, 10);

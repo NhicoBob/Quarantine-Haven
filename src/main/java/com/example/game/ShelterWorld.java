@@ -606,7 +606,7 @@ abstract class ShelterWorld extends ShelterGoals {
         g.setColor(new Color(244, 153, 75, 200));
         g.drawRoundRect(mx - 5, my - 5, mw + 10, mh + 10, 10, 10);
         HudTips.add(mx - 5, my - 5, mw + 10, mh + 10, "Minimap",
-                "Shows where everyone is. The white dot is you." + (zoom() > 1.001 ? " The white box is the part of the screen you can see." : ""));
+                "Shows where everyone is. The white dot is you." + (zoom() > 1.001 ? " The white box is the part of the screen you can see." : "") + " Zoom in and out with the mouse wheel, or press Z and X.");
         int lx = mx - 2, ly = my + mh + 10;                 // legend: the N key, then the marker shapes
         int legendStart = lx;
         lx += HudDraw.key(g, "N", lx, ly) + 10;
@@ -630,12 +630,38 @@ abstract class ShelterWorld extends ShelterGoals {
         }
     }
 
-    double zoom() { return ZOOM_LEVELS[zoomIndex]; }
+    double zoom() { return zoomShown; }
+
+    /** Zoom in (positive steps) or out (negative steps), within ZOOM_MIN..ZOOM_MAX. The view glides to the new level. */
+    void changeZoom(int steps) {
+        double t = Math.round((zoomTarget + steps * ZOOM_STEP) * 100.0) / 100.0;
+        zoomTarget = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, t));
+    }
+
+    /** True when zooming is allowed right now: no card, menu or panel is covering the game. */
+    boolean zoomAllowed() {
+        return !endScreenOpen && !cardOpen() && !pauseMenuOpen && !callMenuOpen && talkTarget == null
+                && !hirePanelOpen && !storagePanelOpen;
+    }
+
+    private void easeZoom() {
+        long now = System.nanoTime();
+        double dt = zoomLastNanos == 0L ? 0.0 : Math.min(0.1, (now - zoomLastNanos) / 1e9);
+        zoomLastNanos = now;
+        zoomShown += (zoomTarget - zoomShown) * (1 - Math.exp(-dt * 12.0));
+        if (Math.abs(zoomTarget - zoomShown) < 0.003) zoomShown = zoomTarget;
+    }
 
     /** Zooms on the overseer: the view glides after them and stops at the edge of the map; it snaps when they step through a door or stairs. */
     void applyCamera(Graphics2D g) {
+        easeZoom();
         double z = zoom();
-        if (z <= 1.001) return;
+        if (z <= 1.001) {                                  // whole map showing: next zoom-in starts fresh on the player
+            camX = 0;
+            camY = 0;
+            camLastNanos = 0L;
+            return;
+        }
         double vw = WORLD_WIDTH / z, vh = WORLD_HEIGHT / z;
         double tx = overseerX + PLAYER_WIDTH / 2.0, ty = overseerY + PLAYER_HEIGHT / 2.0 - 14;
         double goalX = Math.max(0, Math.min(WORLD_WIDTH - vw, tx - vw / 2));
@@ -754,18 +780,41 @@ abstract class ShelterWorld extends ShelterGoals {
     /** The isolation ward is the small building by the wall: a red cross over the door and a dot per bed. */
     void renderIsolationWard(Graphics2D g) {
         int cx = 210, cy = 400;
-        g.setColor(new Color(236, 240, 238));
-        g.fillRoundRect(cx - 11, cy - 11, 22, 22, 6, 6);
-        g.setColor(new Color(206, 52, 56));
-        g.fillRect(cx - 7, cy - 2, 14, 4);
-        g.fillRect(cx - 2, cy - 7, 4, 14);
+        // pixel-art sign: 11x11 dots of 2x2 pixels (o outline, w white, r red, d dark red)
+        String[] sign = {
+                "..ooooooo..",
+                ".owwwwwwwo.",
+                "owwwrrrwwwo",
+                "owwwrrrwwwo",
+                "orrrrrrrrro",
+                "orrrrrrrrro",
+                "odddrrrdddo",
+                "owwwrrdwwwo",
+                "owwwrrdwwwo",
+                ".owwwwwwwo.",
+                "..ooooooo.."};
+        for (int row = 0; row < sign.length; row++) {
+            for (int col = 0; col < sign[row].length(); col++) {
+                char ch = sign[row].charAt(col);
+                if (ch == '.') continue;
+                g.setColor(ch == 'o' ? new Color(24, 30, 40) : ch == 'w' ? new Color(236, 240, 238)
+                        : ch == 'r' ? new Color(206, 52, 56) : new Color(146, 32, 40));
+                g.fillRect(cx - 11 + col * 2, cy - 11 + row * 2, 2, 2);
+            }
+        }
         int beds = isolationBeds();
+        String[] bedDot = {".oo.", "oggo", "oggo", ".oo."};          // one pixel-art dot per bed
         for (int i = 0; i < beds; i++) {
             int bx = cx - (beds * 9) / 2 + 4 + i * 9;
-            g.setColor(new Color(10, 16, 24, 200));
-            g.fillOval(bx - 4, cy + 14, 8, 8);
-            g.setColor(i < isolationWard.size() ? new Color(214, 70, 70) : new Color(110, 190, 130));
-            g.fillOval(bx - 3, cy + 15, 6, 6);
+            Color fill = i < isolationWard.size() ? new Color(214, 70, 70) : new Color(110, 190, 130);
+            for (int row = 0; row < 4; row++) {
+                for (int col = 0; col < 4; col++) {
+                    char ch = bedDot[row].charAt(col);
+                    if (ch == '.') continue;
+                    g.setColor(ch == 'o' ? new Color(10, 16, 24) : fill);
+                    g.fillRect(bx - 4 + col * 2, cy + 14 + row * 2, 2, 2);
+                }
+            }
         }
     }
 
