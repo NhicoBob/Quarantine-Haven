@@ -258,15 +258,15 @@ abstract class ShelterWorld extends ShelterGoals {
     }
 
     // ----- drawing -----
+    /** A pixel-art leaf: the rotation snaps to 4 turns and the position to the 2px grid, so it flutters in steps like the rest of the art. */
     void drawLeaf(Graphics2D g, double x, double y, double rot, Color c) {
-        Graphics2D t = (Graphics2D) g.create();
-        t.translate(x, y);
-        t.rotate(rot);
-        t.setColor(c);
-        t.fill(new Ellipse2D.Double(-5, -2.5, 10, 5));
-        t.setColor(c.darker());
-        t.drawLine(-5, 0, 5, 0);
-        t.dispose();
+        double a = ((rot % Math.PI) + Math.PI) % Math.PI;                 // a leaf looks the same turned half a circle
+        int step = (int) Math.floor(a / (Math.PI / 4)) % 4;               // 0 flat, 1 "\\", 2 upright, 3 "/"
+        int turn = step == 0 ? 0 : step == 1 ? 1 : step == 2 ? 2 : 3;
+        java.awt.image.BufferedImage img = PixelArt.leaf(c, turn);
+        int ix = (int) (Math.round(x / 2.0) * 2) - ((img.getWidth() / 2) & ~1);
+        int iy = (int) (Math.round(y / 2.0) * 2) - ((img.getHeight() / 2) & ~1);
+        g.drawImage(img, ix, iy, null);
     }
 
     void renderGroundMess(Graphics2D g) {
@@ -276,30 +276,25 @@ abstract class ShelterWorld extends ShelterGoals {
         for (Puddle p : puddles) {
             float grow = Math.min(1f, (now - p.bornMillis) / 6000f);
             float scale = (0.35f + 0.65f * grow) * (0.55f + 0.45f * dry);
-            int w = Math.max(6, Math.round(p.w * scale)), h = Math.max(3, Math.round(p.h * scale));
-            int x = Math.round(p.x - w / 2f), y = Math.round(p.y - h / 2f);
-            g.setColor(new Color(40, 70, 105, 120));
-            g.fillOval(x, y, w, h);
-            g.setColor(new Color(110, 160, 205, 150));
-            g.fillOval(x + 2, y + 1, Math.max(2, w - 4), Math.max(2, h - 3));
-            g.setColor(new Color(220, 238, 255, 110));
-            g.fillOval(x + w / 4, y + h / 5, Math.max(2, w / 3), Math.max(2, h / 4));
+            int w = Math.max(6, Math.round(p.w * scale)), h = Math.max(4, Math.round(p.h * scale));
+            java.awt.image.BufferedImage spr = PixelArt.puddle(w / PixelArt.PUDDLE_PX, h / PixelArt.PUDDLE_PX, p.seed);
+            int x = Math.round(p.x / 2f) * 2 - spr.getWidth() / 2, y = Math.round(p.y / 2f) * 2 - spr.getHeight() / 2;   // snapped to the 2px pixel grid
+            g.drawImage(spr, x, y, null);
             if (overseerTool == TOOL_MOP) {
-                g.setColor(new Color(255, 240, 150, 120 + (int) (60 * Math.sin(now / 200.0))));
-                g.drawOval(x - 3, y - 3, w + 6, h + 6);
+                PixelArt.pixelRing(g, x + spr.getWidth() / 2, y + spr.getHeight() / 2, spr.getWidth() / 2 + 4, spr.getHeight() / 2 + 4,
+                        new Color(255, 240, 150, 150 + (int) (60 * Math.sin(now / 200.0))), 2, true, (int) (now / 160));
             }
             if (weather == WEATHER_RAIN) {
                 double ph = ((now + (long) (p.seed * 1000)) % 900L) / 900.0;
-                int rw = (int) (w * 0.6 * ph) + 3, rh = Math.max(2, (int) (h * 0.6 * ph) + 1);
-                g.setColor(new Color(235, 245, 255, (int) (150 * (1 - ph))));
-                g.drawOval(Math.round(p.x) - rw / 2, Math.round(p.y) - rh / 2, rw, rh);
+                int rw = (int) (spr.getWidth() * 0.3 * ph) + 2, rh = Math.max(1, (int) (spr.getHeight() * 0.3 * ph) + 1);
+                PixelArt.pixelRing(g, x + spr.getWidth() / 2, y + spr.getHeight() / 2, rw, rh, new Color(235, 245, 255, (int) (190 * (1 - ph))), 2, false, 0);
             }
         }
         for (LeafPile lp : leafPiles) {
             Random r = new Random(lp.seed);
             if (overseerTool == TOOL_BROOM) {
-                g.setColor(new Color(255, 240, 150, 120 + (int) (60 * Math.sin(now / 200.0))));
-                g.drawOval(Math.round(lp.x) - 18, Math.round(lp.y) - 9, 36, 18);
+                PixelArt.pixelRing(g, Math.round(lp.x), Math.round(lp.y), 18, 9,
+                        new Color(255, 240, 150, 150 + (int) (60 * Math.sin(now / 200.0))), 2, true, (int) (now / 160));
             }
             for (int i = 0; i < lp.count; i++) {
                 double ox = (r.nextDouble() - 0.5) * 22, oy = (r.nextDouble() - 0.5) * 9;
@@ -327,62 +322,6 @@ abstract class ShelterWorld extends ShelterGoals {
         for (int i = 0; i < n; i++) {
             int x = Math.round(rainX[i]), y = Math.round(rainY[i]);
             g.drawLine(x, y, x + 2, y - 11);
-        }
-    }
-
-    /** Handle goes up from the origin; the head (mop strands / broom bristles) sits at the origin. Drawn pixel-style: dark outline, muted colours. */
-    void drawToolShape(Graphics2D t, int tool) {
-        Color outline = new Color(24, 20, 18);
-        // wooden handle: outline, body, highlight, worn tip
-        t.setStroke(new BasicStroke(4f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
-        t.setColor(outline);
-        t.drawLine(0, -3, 0, -43);
-        t.setStroke(new BasicStroke(2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
-        t.setColor(new Color(122, 92, 62));
-        t.drawLine(0, -3, 0, -42);
-        t.setStroke(new BasicStroke(1f));
-        t.setColor(new Color(168, 136, 96));
-        t.drawLine(-1, -6, -1, -40);
-        t.setColor(new Color(86, 62, 42));
-        t.drawLine(1, -6, 1, -40);
-        if (tool == TOOL_MOP) {
-            // metal clamp
-            t.setColor(outline);
-            t.fillRect(-6, -10, 12, 6);
-            t.setColor(new Color(132, 140, 146));
-            t.fillRect(-5, -9, 10, 4);
-            t.setColor(new Color(176, 184, 188));
-            t.fillRect(-5, -9, 10, 1);
-            // string strands, uneven and slightly tangled
-            int[] lens = {8, 10, 9, 12, 10, 13, 11, 12, 9, 11, 8, 10, 7};
-            for (int i = 0; i < lens.length; i++) {
-                int sx = -6 + i;
-                int bend = (i % 3 == 0) ? 1 : (i % 3 == 1 ? 0 : -1);
-                t.setColor(i % 2 == 0 ? new Color(172, 174, 166) : new Color(208, 208, 198));
-                t.drawLine(sx, -4, sx + bend, -4 + lens[i]);
-            }
-            t.setColor(outline);
-            t.drawLine(-7, -4, -7, 7);
-            t.drawLine(7, -4, 7, 7);
-            t.setColor(new Color(120, 126, 124, 150));
-            t.fillRect(-6, 5, 12, 2);                              // damp, darker ends
-        } else {
-            // wire binding and ferrule
-            t.setColor(outline);
-            t.fillRect(-4, -12, 8, 6);
-            t.setColor(new Color(112, 116, 120));
-            t.fillRect(-3, -11, 6, 4);
-            // straw bundle, wider at the bottom with a ragged cut
-            t.setColor(outline);
-            t.fillPolygon(new int[]{-4, 4, 10, 8, 5, 3, 0, -3, -6, -9, -10}, new int[]{-6, -6, 10, 14, 11, 15, 12, 15, 11, 14, 10}, 11);
-            t.setColor(new Color(196, 160, 82));
-            t.fillPolygon(new int[]{-3, 3, 8, 7, 4, 2, 0, -2, -5, -8, -9}, new int[]{-6, -6, 9, 12, 10, 13, 11, 13, 10, 12, 9}, 11);
-            t.setColor(new Color(148, 112, 54));
-            for (int i = -6; i <= 6; i += 3) t.drawLine(i / 2, -4, i, 11);
-            t.setColor(new Color(226, 196, 120));
-            t.drawLine(-2, -5, -6, 9);
-            t.setColor(new Color(112, 116, 120));
-            t.fillRect(-5, 1, 10, 1);                              // second wire
         }
     }
 
@@ -477,38 +416,10 @@ abstract class ShelterWorld extends ShelterGoals {
     void renderToolStands(Graphics2D g) {
         for (int i = 0; i < TOOL_STANDS.length; i++) {
             int x = (int) TOOL_STANDS[i][0], y = (int) TOOL_STANDS[i][1];
-            g.setColor(new Color(5, 10, 16, 80));
-            g.fillOval(x - 14, y - 3, 28, 8);
-            if (i == 0) {
-                Color ol = new Color(22, 26, 30);
-                g.setColor(ol);
-                g.fillPolygon(new int[]{x - 11, x + 11, x + 8, x - 8}, new int[]{y - 17, y - 17, y + 1, y + 1}, 4);
-                g.setColor(new Color(118, 128, 134));
-                g.fillPolygon(new int[]{x - 10, x + 10, x + 7, x - 7}, new int[]{y - 16, y - 16, y, y}, 4);
-                g.setColor(new Color(160, 170, 174));
-                g.fillRect(x - 8, y - 15, 3, 14);               // light edge
-                g.setColor(new Color(84, 92, 98));
-                g.fillRect(x - 8, y - 9, 16, 1);                // rolled band
-                g.fillRect(x + 4, y - 15, 3, 14);               // shade
-                g.setColor(ol);
-                g.fillOval(x - 11, y - 20, 22, 8);
-                g.setColor(new Color(176, 184, 188));
-                g.fillOval(x - 10, y - 19, 20, 6);
-                g.setColor(new Color(52, 72, 88));
-                g.fillOval(x - 8, y - 18, 16, 4);               // dark water
-            } else {
-                g.setColor(new Color(120, 90, 60));
-                g.fillRect(x - 12, y - 4, 24, 4);
-                g.fillRect(x - 10, y - 14, 3, 12);
-                g.fillRect(x + 7, y - 14, 3, 12);
-            }
-            if (overseerTool != i + 1) {
-                Graphics2D t = (Graphics2D) g.create();
-                t.translate(x + (i == 0 ? 3 : 0), y - (i == 0 ? 6 : 2));
-                t.rotate(0.15);
-                drawToolShape(t, i + 1);
-                t.dispose();
-            }
+            PixelArt.blockShadow(g, x, y + 1, 14);
+            PixelArt.Sprite st = PixelArt.stand(i);
+            g.drawImage(st.img, x + st.offX, y + st.offY, null);
+            if (overseerTool != i + 1) PixelArt.drawTool(g, i + 1, 0.15, x + (i == 0 ? 3 : 0), y - (i == 0 ? 6 : 2));
         }
     }
 
@@ -516,11 +427,7 @@ abstract class ShelterWorld extends ShelterGoals {
         if (overseerTool == TOOL_NONE) return;
         long since = System.currentTimeMillis() - toolSwingStartMillis;
         double swing = since < 380 ? Math.sin(since / 380.0 * Math.PI * 2) * 0.8 : 0;
-        Graphics2D t = (Graphics2D) g.create();
-        t.translate(overseerX + 24 + swing * 10, overseerY + PLAYER_HEIGHT - 2);
-        t.rotate(0.35 + swing * 0.5);
-        drawToolShape(t, overseerTool);
-        t.dispose();
+        PixelArt.drawTool(g, overseerTool, 0.35 + swing * 0.5, (int) Math.round(overseerX + 24 + swing * 10), (int) Math.round(overseerY + PLAYER_HEIGHT - 2));
     }
 
     // ---------- FLASHLIGHT BEAMS THAT WALLS AND BUILDINGS BLOCK ----------
@@ -642,7 +549,7 @@ abstract class ShelterWorld extends ShelterGoals {
     }
 
     void renderMinimap(Graphics2D g) {
-        int mw = 208, mh = 125, mx = 16, my = 210;
+        int mw = 208, mh = 125, mx = 16, my = (insideBuilding != null || dailyGoals.isEmpty()) ? 70 : 66 + goalsCardHeight() + 12;
         double sx = mw / (double) WORLD_WIDTH, sy = mh / (double) WORLD_HEIGHT;
         long ms = System.currentTimeMillis();
         boolean blink = (ms / 350) % 2 == 0;
@@ -698,19 +605,28 @@ abstract class ShelterWorld extends ShelterGoals {
         g.setClip(old);
         g.setColor(new Color(244, 153, 75, 200));
         g.drawRoundRect(mx - 5, my - 5, mw + 10, mh + 10, 10, 10);
-        g.setFont(new Font("SansSerif", Font.BOLD, 9));
-        g.setColor(new Color(151, 177, 188));
-        int lx = mx - 2, ly = my + mh + 16;
-        g.drawString("N MAP", lx, ly);
+        HudTips.add(mx - 5, my - 5, mw + 10, mh + 10, "Minimap",
+                "Shows where everyone is. The white dot is you." + (zoom() > 1.001 ? " The white box is the part of the screen you can see." : ""));
+        int lx = mx - 2, ly = my + mh + 10;                 // legend: the N key, then the marker shapes
+        int legendStart = lx;
+        lx += HudDraw.key(g, "N", lx, ly) + 10;
+        HudTips.add(legendStart, ly, lx - legendStart, 16, "N: Hide or show the minimap", "Press N to switch this map on or off.");
+        String[][] markerTips = {
+                {"Healthy resident", "A resident who is doing fine."},
+                {"Resident who needs something", "A resident who needs food, water, medicine or care."},
+                {"Resident in danger", "Blinking red: a critical resident, or someone trying to escape. Help them quickly."},
+                {"Doctor", "One of your doctors."},
+                {"Guard", "One of your guards."}};
         Color[] kc = {new Color(120, 220, 140), new Color(245, 200, 70), new Color(255, 70, 70), new Color(110, 190, 255), new Color(244, 153, 75)};
-        String[] kn = {"OK", "SICK", "CRITICAL", "DOCTOR", "GUARD"};
-        lx += 44;
         for (int i = 0; i < kc.length; i++) {
+            g.setColor(HudDraw.OUTLINE);
+            g.fillRect(lx - 1, ly + 3, 12, 12);
             g.setColor(kc[i]);
-            g.fillRect(lx, ly - 7, 7, 7);
-            g.setColor(new Color(151, 177, 188));
-            g.drawString(kn[i], lx + 10, ly);
-            lx += 10 + g.getFontMetrics().stringWidth(kn[i]) + 8;
+            if (i < 3) g.fillOval(lx + 1, ly + 5, 8, 8);
+            else if (i == 3) g.fillRect(lx + 1, ly + 5, 8, 8);
+            else g.fillPolygon(new int[]{lx + 5, lx, lx + 10}, new int[]{ly + 4, ly + 14, ly + 14}, 3);
+            HudTips.add(lx - 3, ly, 18, 18, markerTips[i][0], markerTips[i][1]);
+            lx += 18;
         }
     }
 
@@ -873,30 +789,25 @@ abstract class ShelterWorld extends ShelterGoals {
     }
 
     /** Small status pill under the HUD: masks, isolation beds, how many are sick, and the I-key prompt. */
+    boolean contagionVisible() {
+        return !(day <= 1 && infectionsTotal == 0 && masks == 4 && isolationWard.isEmpty());
+    }
+
+    /** The counters (masks / isolation / sick) now live in the top HUD; this only shows the "isolate this resident" prompt. */
     void renderContagionHud(Graphics2D g) {
-        if (day <= 1 && infectionsTotal == 0 && masks == 4 && isolationWard.isEmpty()) return;
-        int sick = 0;
-        for (PatientData p : patients) if (contagious(p)) sick++;
+        if (!contagionVisible()) return;
         PatientData near = nearestIsolable();
-        int w = 262, h = near != null ? 44 : 26;
-        int x = WORLD_WIDTH - 24 - w, y = 136;
-        g.setColor(new Color(8, 15, 23, 205));
-        g.fillRoundRect(x, y, w, h, 9, 9);
-        g.setColor(new Color(150, 225, 120));
-        g.fillRoundRect(x, y, 3, h, 3, 3);
-        g.setFont(new Font("SansSerif", Font.BOLD, 10));
-        g.setColor(new Color(210, 236, 244));
-        g.drawString("MASKS " + masks, x + 14, y + 17);
-        g.setColor(isolationWard.size() >= isolationBeds() ? new Color(240, 150, 125) : new Color(150, 225, 120));
-        g.drawString("ISOLATION " + isolationWard.size() + "/" + isolationBeds(), x + 82, y + 17);
-        g.setColor(sick > 0 ? new Color(255, 222, 149) : new Color(151, 177, 188));
-        g.drawString("SICK " + sick, x + 178, y + 17);
-        g.setColor(new Color(151, 177, 188));
-        g.drawString("K BUY", x + 218, y + 17);
-        if (near != null) {
-            g.setColor(new Color(255, 240, 205));
-            g.drawString("[I]  ISOLATE " + nameOf(near).toUpperCase(), x + 14, y + 36);
-        }
+        if (near == null) return;
+        String name = nameOf(near).toUpperCase();
+        g.setFont(new Font("SansSerif", Font.BOLD, 12));
+        int w = 6 + 22 + 6 + 26 + 4 + g.getFontMetrics().stringWidth(name) + 10;
+        int x = WORLD_WIDTH - 16 - w, y = 94;
+        HudDraw.pill(g, x, y, w, 26, new Color(255, 240, 205));
+        HudDraw.key(g, "I", x + 10, y + 5);
+        HudIcons.draw(g, "bed", x + 36, y);
+        g.setFont(new Font("SansSerif", Font.BOLD, 12));
+        g.setColor(new Color(255, 240, 205));
+        g.drawString(name, x + 66, y + 18);
     }
 
     boolean lampsPowered() {

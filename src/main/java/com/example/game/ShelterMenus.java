@@ -1032,167 +1032,343 @@ abstract class ShelterMenus extends ShelterWorld {
         g.drawString(prompt, boxX + 12, boxY + 6 + metrics.getAscent());
     }
 
-    void renderHud(Graphics2D g) {
-        if (insideBuilding != null) {
-            renderInteriorHud(g);
-            return;
-        }
-        int panelX = 24, panelY = 18, panelWidth = 1152, panelHeight = 112;
-        g.setPaint(new GradientPaint(panelX, panelY, new Color(15, 27, 40, 246),
-                panelX, panelY + panelHeight, new Color(20, 36, 49, 238)));
-        g.fillRoundRect(panelX, panelY, panelWidth, panelHeight, 14, 14);
-        g.setColor(new Color(104, 148, 159, 180));
-        g.drawRoundRect(panelX, panelY, panelWidth, panelHeight, 14, 14);
-        g.setColor(new Color(244, 153, 75));
-        g.fillRoundRect(panelX, panelY, panelWidth, 4, 7, 7);
-        g.setFont(new Font("SansSerif", Font.BOLD, 21));
-        g.setColor(new Color(244, 244, 236));
-        g.drawString("QUARANTINE HAVEN", panelX + 20, panelY + 31);
-        g.setFont(new Font("SansSerif", Font.PLAIN, 11));
-        g.setColor(new Color(163, 188, 196));
-        g.drawString("OVERSIGHT  /  COMMUNITY STATUS", panelX + 22, panelY + 47);
-        String location = insideBuilding == null
-                ? "GROUNDS ACTIVE"
-                : insideBuilding.toUpperCase() + "  ·  FLOOR " + currentFloor;
-        g.setFont(new Font("SansSerif", Font.BOLD, 12));
-        int locationWidth = Math.min(380, g.getFontMetrics().stringWidth(location) + 40);
-        int locationX = panelX + panelWidth - locationWidth - 18;
-        g.setColor(new Color(27, 53, 62, 230));
-        g.fillRoundRect(locationX, panelY + 19, locationWidth, 30, 10, 10);
-        g.setColor(new Color(90, 181, 155));
-        g.fillOval(locationX + 11, panelY + 30, 8, 8);
-        g.setColor(new Color(209, 232, 222));
-        drawFittedString(g, location, locationX + 26, panelY + 39,
-                locationWidth - 36, new Font("SansSerif", Font.BOLD, 12));
-        // only a small "holding" pill - weather and stock levels are no longer on the screen
-        if (overseerTool != TOOL_NONE) {
-            g.setColor(new Color(27, 53, 62, 230));
-            g.fillRoundRect(panelX + 290, panelY + 19, 270, 30, 10, 10);
-            g.setColor(new Color(244, 153, 75));
-            g.fillOval(panelX + 301, panelY + 30, 8, 8);
-            g.setColor(new Color(209, 232, 222));
-            drawFittedString(g, "HOLDING " + TOOL_NAMES[overseerTool] + "  ·  F  USE",
-                    panelX + 316, panelY + 39, 236, new Font("SansSerif", Font.BOLD, 11));
-        }
-        g.setColor(new Color(92, 119, 132, 170));
-        g.drawLine(panelX + 18, panelY + 57, panelX + panelWidth - 18, panelY + 57);
-        String[] metricLabels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
-        String[] metricValues = {
-                endlessMode ? String.format("%02d  ∞", day) : String.format("%02d / %d", day, WIN_DAYS), String.valueOf(patients.size() + isolationWard.size()),
-                String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
-                String.format("%,d", score), String.format("%,d", currencyPoints)
-        };
-        Color[] metricColors = {
-                new Color(244, 174, 103), new Color(213, 231, 235),
-                new Color(132, 207, 228), new Color(236, 224, 190),
-                new Color(245, 200, 112)
-        };
-        int metricX = panelX + 18;
-        int metricWidth = (panelWidth - 36) / metricLabels.length;
-        for (int i = 0; i < metricLabels.length; i++) {
-            int x = metricX + i * metricWidth;
-            if (i > 0) {
-                g.setColor(new Color(92, 119, 132, 125));
-                g.drawLine(x, panelY + 67, x, panelY + 103);
-            }
-            g.setFont(new Font("SansSerif", Font.BOLD, 10));
-            g.setColor(new Color(151, 177, 188));
-            g.drawString(metricLabels[i], x + 16, panelY + 76);
-            g.setFont(new Font("SansSerif", Font.BOLD, 20));
-            g.setColor(metricColors[i]);
-            g.drawString(metricValues[i], x + 16, panelY + 99);
-            if (i == 1) {      // run goal + losses next to the resident count
-                int vw = g.getFontMetrics().stringWidth(metricValues[i]);
-                g.setFont(new Font("SansSerif", Font.BOLD, 10));
-                g.setColor(new Color(240, 214, 160));
-                g.drawString(endlessMode ? "SAVED " + dischargedCount : "SAVED " + dischargedCount + "/" + WIN_DISCHARGED, x + 16 + vw + 10, panelY + 90);
-                g.setColor(lostCount - lostBaseline > 0 ? new Color(240, 140, 115) : new Color(151, 177, 188));
-                g.drawString("LOST " + (lostCount - lostBaseline) + "/" + LOSE_DEATHS, x + 16 + vw + 10, panelY + 102);
-            }
-        }
-        // the two info strips sit at the bottom-left so the basketball court stays visible
-        int stripY = WORLD_HEIGHT - 38;
-        g.setColor(new Color(8, 15, 23, 224));
-        g.fillRoundRect(24, stripY, 520, 30, 9, 9);
-        g.setColor(new Color(244, 153, 75));
-        g.fillRoundRect(24, stripY, 3, 30, 3, 3);
-        g.setFont(new Font("SansSerif", Font.BOLD, 10));
-        g.setColor(new Color(244, 183, 127));
-        g.drawString("LATEST", 39, stripY + 19);
-        drawFittedString(g, currentEvent, 89, stripY + 19, 445,
-                new Font("SansSerif", Font.PLAIN, 10));
-        int playY = stripY - 36;
-        g.setColor(new Color(8, 15, 23, 224));
-        g.fillRoundRect(24, playY, 520, 30, 9, 9);
-        g.setColor(new Color(107, 177, 196));
-        g.fillRoundRect(24, playY, 3, 30, 3, 3);
-        g.setFont(new Font("SansSerif", Font.BOLD, 10));
-        g.setColor(new Color(151, 177, 188));
-        g.drawString("PLAY", 39, playY + 19);
-        String controlSummary = "WASD MOVE · E USE · F TOOL · 1–3 TASKS · 4 CALL · 5 RECALL · H HIRE · I ISOLATE · K MASKS · BKSP PAUSE";
-        drawFittedString(g, controlSummary, 72, playY + 19, 380,
-                new Font("SansSerif", Font.PLAIN, 9));
-        String displayMode = Game.config().graphics().getDisplayMode() == DisplayMode.FULLSCREEN
-                ? "F11 FULLSCREEN" : "F11 WINDOWED";
-        g.setFont(new Font("SansSerif", Font.BOLD, 9));
-        g.setColor(new Color(151, 177, 188));
-        g.drawString(displayMode, 456, playY + 19);
+    // ---------- ICON HUD: icons + numbers instead of words (less clutter, everything still on screen) ----------
+    static final class HudCell {
+        String icon, text, sub;
+        Color color = HudDraw.TEXT, textColor = HudDraw.TEXT;
+        float frac = -1f;
+        boolean warn, badge, divider;
+        int w;
+        String tipTitle, tipBody;       // shown when the mouse hovers over this cell
     }
 
+    static final class HudPill {
+        String icon, text;
+        Color accent = new Color(107, 177, 196);
+        boolean keyF;
+        int w;
+        String tipTitle, tipBody;       // shown when the mouse hovers over this pill
+    }
+
+    HudCell hudCell(String icon, String text, Color textColor) {
+        HudCell c = new HudCell();
+        c.icon = icon;
+        c.text = text;
+        c.textColor = textColor;
+        return c;
+    }
+
+    /** Attaches the hover description to a cell and hands the cell back. */
+    HudCell withTip(HudCell c, String title, String body) {
+        c.tipTitle = title;
+        c.tipBody = body;
+        return c;
+    }
+
+    HudPill withTip(HudPill p, String title, String body) {
+        p.tipTitle = title;
+        p.tipBody = body;
+        return p;
+    }
+
+    void renderHud(Graphics2D g) {
+        boolean indoors = insideBuilding != null;
+        int px = 16, py = 10, pw = WORLD_WIDTH - 32, ph = 46;
+        HudDraw.panel(g, px, py, pw, ph);
+        float elapsed = Math.max(0f, Math.min(1f, 1f - secondsRemaining / (float) DAY_DURATION_SECONDS));
+        g.setColor(new Color(10, 20, 28));
+        g.fillRect(px + 12, py + ph - 5, pw - 24, 2);
+        g.setColor(HudDraw.ORANGE);
+        g.fillRect(px + 12, py + ph - 5, Math.round((pw - 24) * elapsed), 2);          // how far through the day
+
+        // ---- the cells of the top bar ----
+        List<HudCell> cells = new ArrayList<>();
+        HudCell dayC = new HudCell();
+        dayC.badge = true;
+        dayC.text = String.format("%02d", day);
+        dayC.sub = endlessMode ? "∞" : "/" + WIN_DAYS;
+        withTip(dayC, "Day " + day,
+                "Each day lasts " + (DAY_DURATION_SECONDS / 60) + " minutes. "
+                + (endlessMode ? "Endless mode: keep the shelter running for as long as you can."
+                : "Keep the shelter running until day " + WIN_DAYS + ", or send " + WIN_DISCHARGED + " residents home healthy, to win."));
+        cells.add(dayC);
+        cells.add(withTip(hudCell("truck", String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60), new Color(132, 207, 228)),
+                "Time left today",
+                "When this reaches 00:00 a new day begins and the supply truck arrives. Residents who finished their "
+                + QUARANTINE_DAYS + "-day stay go home."));
+
+        String[] resIcons = {"food", "water", "medicine", "materials"};
+        int[] stock = {food, water, medicine, materials};
+        float[] cap = {200f, 200f, 120f, 120f};
+        Color[] resColors = {new Color(109, 198, 146), new Color(105, 186, 225), new Color(226, 138, 128), new Color(215, 184, 126)};
+        String[] resNames = {"Food", "Water", "Medicine", "Materials"};
+        String[] resInfo = {
+                "Feeds the residents. The supply truck refills it every day. Press 1 to hand out rations (uses 8 food + 8 water).",
+                "Drinking water for the residents. The supply truck refills it every day. Press 1 to hand out rations (uses 8 food + 8 water).",
+                "Used to treat sick residents. Press 2 to have staff give treatments (uses 6 medicine).",
+                "Cleaning and repair supplies. Press 3 to send a guard to clear the trash (uses 5 materials)."};
+        for (int i = 0; i < 4; i++) {
+            boolean low = stock[i] <= LOW_SUPPLY_LEVEL[i];
+            HudCell c = hudCell(resIcons[i], String.valueOf(stock[i]),
+                    low ? HudDraw.BAD : stock[i] <= LOW_SUPPLY_LEVEL[i] * 2 ? HudDraw.WARN : HudDraw.TEXT);
+            c.frac = stock[i] / cap[i];
+            c.color = resColors[i];
+            c.warn = low;
+            c.divider = i == 0;
+            withTip(c, resNames[i] + ": " + stock[i] + " / " + (int) cap[i],
+                    resInfo[i] + (low ? "\nRunning low! Get more before it runs out." : ""));
+            cells.add(c);
+        }
+        HudCell wasteC = hudCell("trash", waste + "%", waste >= 70 ? HudDraw.BAD : waste >= 45 ? HudDraw.WARN : HudDraw.TEXT);
+        wasteC.frac = waste / 100f;
+        wasteC.color = waste >= 70 ? new Color(226, 110, 90) : waste >= 45 ? new Color(230, 180, 90) : new Color(150, 170, 160);
+        wasteC.warn = waste >= 85;
+        if (stackedTrashCount > 0) wasteC.sub = "×" + stackedTrashCount;
+        withTip(wasteC, "Waste yard: " + waste + "%",
+                "Trash piling up outside. The number turns orange at 45% and red at 70%. Press 3 (uses 5 materials) to send a guard to clear it. A garbage truck also visits each day."
+                + (stackedTrashCount > 0 ? "\nBags stacked in the yard: " + stackedTrashCount + "." : ""));
+        cells.add(wasteC);
+
+        int lostNow = lostCount - lostBaseline;
+        HudCell pop = hudCell("person", String.valueOf(patients.size() + isolationWard.size()), new Color(213, 231, 235));
+        pop.divider = true;
+        withTip(pop, "Residents: " + (patients.size() + isolationWard.size()),
+                "Everyone staying in the shelter right now, including anyone in isolation.");
+        cells.add(pop);
+        cells.add(withTip(hudCell("heart", endlessMode ? String.valueOf(dischargedCount) : dischargedCount + "/" + WIN_DISCHARGED, new Color(240, 214, 160)),
+                "Sent home healthy: " + dischargedCount,
+                "Residents who finish their " + QUARANTINE_DAYS + "-day stay walk out healthy."
+                + (endlessMode ? "" : " Send " + WIN_DISCHARGED + " home to win.")));
+        cells.add(withTip(hudCell("skull", lostNow + "/" + LOSE_DEATHS, lostNow >= LOSE_DEATHS - 1 && lostNow > 0 ? HudDraw.BAD : lostNow > 0 ? HudDraw.WARN : HudDraw.DIM),
+                "Residents lost: " + lostNow + " / " + LOSE_DEATHS,
+                "Residents who died. Lose " + LOSE_DEATHS + " and the shelter is shut down (game over)."));
+        HudCell scoreC = hudCell("star", String.format("%,d", score), new Color(236, 224, 190));
+        scoreC.divider = true;
+        withTip(scoreC, "Score", "Points you earn for doing well, like handing out rations or giving treatments.");
+        cells.add(scoreC);
+        cells.add(withTip(hudCell("coin", String.format("%,d", currencyPoints), HudDraw.GOLD),
+                "Supply points: " + String.format("%,d", currencyPoints),
+                "Your spending money. You get some every new day and for finishing daily goals. Spend it on hiring staff (H) and masks (K)."));
+
+        int total = 0;
+        for (HudCell c : cells) {
+            if (c.badge) {
+                c.w = 38 + (c.sub != null ? 4 + HudDraw.textWidth(g, HudDraw.SMALL, c.sub) : 0);
+            } else {
+                c.w = 26 + 3 + (c.frac >= 0f ? 44 + 4 : 0) + HudDraw.textWidth(g, HudDraw.NUM, c.text)
+                        + (c.sub != null ? 3 + HudDraw.textWidth(g, HudDraw.SMALL, c.sub) : 0);
+            }
+            total += c.w;
+        }
+        int avail = pw - 32;
+        int gap = Math.max(6, (avail - total) / Math.max(1, cells.size() - 1));
+        int x = px + 16;
+        for (HudCell c : cells) {
+            if (c.tipTitle != null) HudTips.add(x - gap / 2, py, c.w + gap, ph, c.tipTitle, c.tipBody);
+            if (c.divider) {
+                g.setColor(new Color(92, 119, 132, 140));
+                g.fillRect(x - gap / 2, py + 11, 1, ph - 24);
+            }
+            if (c.badge) {
+                HudDraw.dayBadge(g, x, py + 3, c.text);
+                if (c.sub != null) {
+                    g.setFont(HudDraw.SMALL);
+                    g.setColor(HudDraw.DIM);
+                    g.drawString(c.sub, x + 42, py + 28);
+                }
+            } else {
+                HudIcons.draw(g, c.icon, x, py + 8);
+                int tx = x + 29;
+                if (c.frac >= 0f) {
+                    HudDraw.bar(g, tx, py + 17, 44, 10, c.frac, c.color, c.warn);
+                    tx += 48;
+                }
+                g.setFont(HudDraw.NUM);
+                g.setColor(c.textColor);
+                g.drawString(c.text, tx, py + 28);
+                if (c.sub != null) {
+                    g.setFont(HudDraw.SMALL);
+                    g.setColor(HudDraw.DIM);
+                    g.drawString(c.sub, tx + g.getFontMetrics(HudDraw.NUM).stringWidth(c.text) + 3, py + 28);
+                }
+            }
+            x += c.w + gap;
+        }
+
+        // ---- second row (right): where / what's in hand / weather / contagion ----
+        List<HudPill> pills = new ArrayList<>();
+        if (indoors) {
+            HudPill loc = new HudPill();
+            loc.icon = "pin";
+            loc.text = isStorageRoom() ? insideBuilding.toUpperCase() : insideBuilding.toUpperCase() + "  ·  F" + currentFloor;
+            loc.accent = new Color(90, 181, 155);
+            withTip(loc, "Where you are",
+                    isStorageRoom() ? "You are in the " + insideBuilding + "." : "You are inside " + insideBuilding + ", floor " + currentFloor + ". Press ESC to step back out.");
+            pills.add(loc);
+        }
+        if (overseerTool != TOOL_NONE) {
+            HudPill tp = new HudPill();
+            tp.icon = overseerTool == TOOL_MOP ? "mop" : "broom";
+            tp.keyF = true;
+            tp.accent = HudDraw.ORANGE;
+            withTip(tp, overseerTool == TOOL_MOP ? "Holding: mop" : "Holding: broom",
+                    (overseerTool == TOOL_MOP ? "Stand next to a puddle and press F to mop it up." : "Stand next to a leaf pile and press F to sweep it away.")
+                    + "\nTools are kept on the stands in the yard.");
+            pills.add(tp);
+        }
+        if (contagionVisible()) {
+            int sick = 0;
+            for (PatientData p : patients) if (contagious(p)) sick++;
+            HudPill mk = new HudPill();
+            mk.icon = "mask";
+            mk.text = String.valueOf(masks);
+            mk.accent = masks == 0 ? HudDraw.BAD : new Color(150, 225, 120);
+            withTip(mk, "Masks: " + masks,
+                    "Protective masks in stock (max " + MASK_CAP + "). Press K to buy 4 for 30 supply points.");
+            pills.add(mk);
+            HudPill bd = new HudPill();
+            bd.icon = "bed";
+            bd.text = isolationWard.size() + "/" + isolationBeds();
+            bd.accent = isolationWard.size() >= isolationBeds() ? HudDraw.BAD : new Color(150, 225, 120);
+            withTip(bd, "Isolation beds: " + isolationWard.size() + " / " + isolationBeds(),
+                    "Sick residents who can spread infection can be moved to an isolation bed so they don't infect others. Stand next to one and press I."
+                    + (isolationWard.size() >= isolationBeds() ? "\nAll beds are taken." : ""));
+            pills.add(bd);
+            HudPill th = new HudPill();
+            th.icon = "therm";
+            th.text = String.valueOf(sick);
+            th.accent = sick > 0 ? new Color(255, 222, 149) : HudDraw.DIM;
+            withTip(th, "Contagious residents: " + sick,
+                    "How many residents are sick and could spread the infection right now.");
+            pills.add(th);
+        }
+        HudPill sky = new HudPill();
+        sky.icon = weather == WEATHER_RAIN ? "rain" : darkness() > 0.45 ? "moon" : "sun";
+        sky.accent = weather == WEATHER_RAIN ? new Color(132, 170, 210) : darkness() > 0.45 ? new Color(150, 150, 220) : new Color(246, 206, 96);
+        withTip(sky, weather == WEATHER_RAIN ? "Raining" : darkness() > 0.45 ? "Night time" : "Daytime",
+                weather == WEATHER_RAIN ? "Rain leaves puddles in the yard. Grab the mop and press F next to one to clean it."
+                : darkness() > 0.45 ? "It is dark outside. The lamps light the yard while the power is on."
+                : "Clear weather.");
+        pills.add(sky);
+        if (!lampsPowered()) {
+            HudPill off = new HudPill();
+            off.icon = "boltoff";
+            off.accent = HudDraw.BAD;
+            withTip(off, "Power is out", "A storm knocked out the power, so the lamps are off tonight.");
+            pills.add(off);
+        }
+        int pillY = py + ph + 6, pillH = 26, rx = WORLD_WIDTH - 16;
+        g.setFont(new Font("SansSerif", Font.BOLD, 13));
+        for (int i = pills.size() - 1; i >= 0; i--) {
+            HudPill p = pills.get(i);
+            int tw = p.text == null ? 0 : g.getFontMetrics().stringWidth(p.text) + 3;
+            p.w = 5 + 26 + tw + (p.keyF ? 26 : 0) + 7;
+            rx -= p.w;
+            HudDraw.pill(g, rx, pillY, p.w, pillH, p.accent);
+            if (p.tipTitle != null) HudTips.add(rx, pillY, p.w, pillH, p.tipTitle, p.tipBody);
+            HudIcons.draw(g, p.icon, rx + 6, pillY);
+            int cx = rx + 6 + 26 + 2;
+            if (p.text != null) {
+                g.setFont(new Font("SansSerif", Font.BOLD, 13));
+                g.setColor(HudDraw.TEXT);
+                g.drawString(p.text, cx, pillY + 18);
+            }
+            if (p.keyF) HudDraw.key(g, "F", rx + 6 + 26 + 2, pillY + 5);
+            rx -= 6;
+        }
+
+        if (indoors) {
+            if (isStorageRoom()) renderStoragePills(g);
+            return;
+        }
+        renderBottomStrips(g);
+    }
+
+    /** Storage room only: what is sitting in the storage shelves, as icon + number. */
+    void renderStoragePills(Graphics2D g) {
+        String[] icons = {"food", "water", "medicine", "materials"};
+        g.setFont(new Font("SansSerif", Font.BOLD, 13));
+        int w = 12 + 26 + 8;
+        for (int i = 0; i < 4; i++) w += 26 + 3 + g.getFontMetrics().stringWidth(String.valueOf(storedStock[i])) + 12;
+        int x = 16, y = 62;
+        HudDraw.pill(g, x, y, w, 26, new Color(215, 184, 126));
+        HudIcons.draw(g, "shelf", x + 8, y);
+        HudTips.add(x, y, 46, 26, "Storage shelves", "Supplies kept in the storage room, separate from the main stock shown in the top bar.");
+        int cx = x + 8 + 26 + 8;
+        for (int i = 0; i < 4; i++) {
+            HudIcons.draw(g, icons[i], cx, y);
+            String t = String.valueOf(storedStock[i]);
+            HudTips.add(cx - 2, y, 26 + 3 + g.getFontMetrics().stringWidth(t) + 10, 26,
+                    "Stored " + STORAGE_ITEM_NAMES[i].toLowerCase() + ": " + t, "How much " + STORAGE_ITEM_NAMES[i].toLowerCase() + " is on the storage shelves.");
+            g.setFont(new Font("SansSerif", Font.BOLD, 13));
+            g.setColor(HudDraw.TEXT);
+            g.drawString(t, cx + 29, y + 18);
+            cx += 26 + 3 + g.getFontMetrics().stringWidth(t) + 12;
+        }
+        int ly = 94;
+        HudDraw.pill(g, 16, ly, 620, 28, HudDraw.ORANGE);
+        HudTips.add(16, ly, 620, 28, "Latest message", "The most recent thing that happened in the shelter.");
+        HudIcons.draw(g, "bell", 22, ly + 1);
+        g.setColor(new Color(229, 237, 235));
+        drawFittedString(g, currentEvent, 54, ly + 19, 570, new Font("SansSerif", Font.PLAIN, 11));
+    }
+
+    /** Bottom-left: the key reminders as key caps with a small picture, and the latest message. */
+    void renderBottomStrips(Graphics2D g) {
+        int stripY = WORLD_HEIGHT - 38;
+        HudDraw.pill(g, 16, stripY, 600, 30, HudDraw.ORANGE);
+        HudTips.add(16, stripY, 600, 30, "Latest message", "The most recent thing that happened in the shelter.");
+        HudIcons.draw(g, "bell", 22, stripY + 2);
+        g.setColor(new Color(229, 237, 235));
+        drawFittedString(g, currentEvent, 54, stripY + 20, 550, new Font("SansSerif", Font.PLAIN, 11));
+
+        int keyY = stripY - 36;
+        HudDraw.pill(g, 16, keyY, 600, 30, new Color(107, 177, 196));
+        // {key cap, icon, hover title, hover description}. The I and K reminders only appear once sickness is in play.
+        List<String[]> keys = new ArrayList<>();
+        keys.add(new String[]{"E", "hand", "E: Interact",
+                "Talk to people, open doors, use stairs and pick up tools. A prompt appears above you when something is in reach."});
+        keys.add(new String[]{"F", "mop", "F: Use your tool",
+                "Use the mop or broom you are holding on a nearby puddle or leaf pile (in the yard only)."});
+        keys.add(new String[]{"1-3", "clip", "1, 2, 3: Give orders",
+                "1 = hand out rations (uses 8 food + 8 water)\n2 = give treatments (uses 6 medicine)\n3 = send a guard to clear the trash (uses 5 materials)"});
+        keys.add(new String[]{"4", "mega", "4: Call someone",
+                "Opens a menu to call a doctor to you."});
+        keys.add(new String[]{"5", "undo", "5: Send residents to their rooms",
+                "Tells every resident to walk back to their room."});
+        keys.add(new String[]{"H", "hire", "H: Hire staff",
+                "Opens the hiring panel. Hiring costs supply points."});
+        if (contagionVisible()) {
+            keys.add(new String[]{"I", "bed", "I: Isolate a sick resident",
+                    "Stand next to a sick resident and press I to move them to an isolation bed."});
+            keys.add(new String[]{"K", "mask", "K: Buy masks",
+                    "Buys 4 masks for 30 supply points."});
+        }
+        keys.add(new String[]{"BKSP", "pause", "Backspace: Pause menu",
+                "Pauses the game (press Backspace or Delete, or just click here). From there you can resume, save or log out."});
+        int kx = 26;
+        for (String[] k : keys) {
+            int startX = kx;
+            int kw = HudDraw.key(g, k[0], kx, keyY + 7);
+            kx += kw + 2;
+            HudIcons.draw(g, k[1], kx, keyY + 2);
+            kx += 24 + 9;
+            HudTips.add(startX - 4, keyY, kx - startX - 2, 30, k[2], k[3]);
+            if (k[0].equals("BKSP")) HudTips.addClick(startX - 4, keyY, kx - startX - 2, 30, this::togglePauseFromInput);
+        }
+        g.setFont(HudDraw.SMALL);
+        String hint = "hover for help";
+        if (kx + HudDraw.textWidth(g, HudDraw.SMALL, hint) < 16 + 600 - 8) {
+            g.setColor(HudDraw.DIM);
+            g.drawString(hint, kx + 2, keyY + 20);
+        }
+    }
+
+    /** Implemented by the finished screen: pauses, or resumes if already paused. */
+    abstract void togglePauseFromInput();
+
     void renderInteriorHud(Graphics2D g) {
-        int panelX = 20, panelY = 12, panelWidth = WORLD_WIDTH - 40, panelHeight = 86;
-        g.setPaint(new GradientPaint(panelX, panelY, new Color(15, 27, 40, 244),
-                panelX, panelY + panelHeight, new Color(20, 36, 49, 232)));
-        g.fillRoundRect(panelX, panelY, panelWidth, panelHeight, 12, 12);
-        g.setColor(new Color(104, 148, 159, 170));
-        g.drawRoundRect(panelX, panelY, panelWidth, panelHeight, 12, 12);
-        g.setColor(new Color(244, 153, 75));
-        g.fillRoundRect(panelX, panelY, panelWidth, 3, 6, 6);
-        g.setFont(new Font("SansSerif", Font.BOLD, 17));
-        g.setColor(new Color(244, 244, 236));
-        g.drawString("QUARANTINE HAVEN", panelX + 16, panelY + 24);
-        String location = isStorageRoom() ? insideBuilding.toUpperCase()
-                : insideBuilding.toUpperCase() + "  ·  FLOOR " + currentFloor;
-        drawFittedString(g, location, panelX + panelWidth - 360, panelY + 24, 340,
-                new Font("SansSerif", Font.BOLD, 11));
-        String[] labels = {"DAY", "RESIDENTS", "NEXT TRUCK", "SCORE", "SUPPLY POINTS"};
-        String[] values = {endlessMode ? String.format("%02d ∞", day) : String.format("%02d/%d", day, WIN_DAYS), String.valueOf(patients.size() + isolationWard.size()),
-                String.format("%02d:%02d", secondsRemaining / 60, secondsRemaining % 60),
-                String.format("%,d", score), String.format("%,d", currencyPoints)};
-        Color[] colors = {new Color(244, 174, 103), new Color(213, 231, 235),
-                new Color(132, 207, 228), new Color(236, 224, 190), new Color(245, 200, 112)};
-        int columnX = panelX + 16;
-        int columnWidth = 500 / labels.length;
-        for (int i = 0; i < labels.length; i++) {
-            int x = columnX + i * columnWidth;
-            g.setFont(new Font("SansSerif", Font.BOLD, 9));
-            g.setColor(new Color(151, 177, 188));
-            g.drawString(labels[i], x, panelY + 45);
-            g.setFont(new Font("SansSerif", Font.BOLD, 14));
-            g.setColor(colors[i]);
-            g.drawString(values[i], x, panelY + 62);
-        }
-        if (isStorageRoom()) {   // the stock board lives in the storage room only
-            drawResourceCounter(g, panelX + 536, panelY + 84, "FOOD", food, new Color(109, 198, 146), storedStock[0], 131);
-            drawResourceCounter(g, panelX + 667, panelY + 84, "WATER", water, new Color(105, 186, 225), storedStock[1], 139);
-            drawResourceCounter(g, panelX + 806, panelY + 84, "MEDICINE", medicine, new Color(226, 138, 128), storedStock[2], 172);
-            drawResourceCounter(g, panelX + 978, panelY + 84, "MATERIALS", materials, new Color(215, 184, 126), storedStock[3], 200);
-            g.setFont(new Font("SansSerif", Font.BOLD, 9));
-            g.setColor(new Color(166, 188, 194));
-            g.drawString("WASTE " + waste + "%  ·  " + stackedTrashCount + " PILES", panelX + 536, panelY + 61);
-        }
-        if (isStorageRoom()) {
-            g.setColor(new Color(8, 15, 23, 224));
-            g.fillRoundRect(panelX, panelY + panelHeight + 8, 620, 28, 9, 9);
-            g.setColor(new Color(244, 153, 75));
-            g.fillRoundRect(panelX, panelY + panelHeight + 8, 3, 28, 3, 3);
-            g.setFont(new Font("SansSerif", Font.BOLD, 10));
-            g.setColor(new Color(244, 183, 127));
-            g.drawString("LATEST", panelX + 15, panelY + panelHeight + 26);
-            g.setColor(new Color(229, 237, 235));
-            drawFittedString(g, currentEvent, panelX + 65, panelY + panelHeight + 26, 540,
-                    new Font("SansSerif", Font.PLAIN, 10));
-        }
+        renderHud(g);
     }
 
     void drawResourceCounter(Graphics2D g, int x, int baseline, String label, int value, Color color) {
@@ -1358,11 +1534,7 @@ abstract class ShelterMenus extends ShelterWorld {
         if (guard != null && guard.carrying) drawStackedTrash(g, x + 12, y - 8, 1);   // bag in his hands
         if (guard != null && (guard.taskState == 8 || guard.taskState == 9)) {         // mop / broom in his hands
             double swing = guard.cleanStartMillis != 0L ? Math.sin(System.currentTimeMillis() / 110.0) * 0.6 : 0;
-            Graphics2D t = (Graphics2D) g.create();
-            t.translate(x + 24, y + PLAYER_HEIGHT - 2);
-            t.rotate(0.35 + swing);
-            drawToolShape(t, guard.taskState == 8 ? TOOL_MOP : TOOL_BROOM);
-            t.dispose();
+            PixelArt.drawTool(g, guard.taskState == 8 ? TOOL_MOP : TOOL_BROOM, 0.35 + swing, x + 24, y + PLAYER_HEIGHT - 2);
             label = label + (guard.taskState == 8 ? " - mopping" : " - sweeping");
         }
         drawEntityLabel(g, label, x + PLAYER_WIDTH / 2, y + 42, new Color(231, 235, 249));

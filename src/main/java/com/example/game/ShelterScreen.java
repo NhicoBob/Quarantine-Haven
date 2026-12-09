@@ -15,8 +15,21 @@ import java.util.List;
 /** The finished game screen: constructor, the update loop and the main render. */
 public class ShelterScreen extends ShelterShowcase {
 
+    /** Pause on / off (Backspace or Delete, or a click on the pause hint). */
+    void togglePauseFromInput() {
+        if (Game.screens().current() != this) return;
+        if (endScreenOpen || cardOpen()) return;
+        if (pauseMenuOpen) closePauseMenu();
+        else openPauseMenu();
+    }
+
+    /** Backspace / Delete, each acting once per physical press. Shared by the engine's handler and the raw keyboard watcher. */
+    private final java.util.function.Consumer<KeyEvent> backspacePress = oncePerPress(KeyEvent.VK_BACK_SPACE, e -> togglePauseFromInput());
+    private final java.util.function.Consumer<KeyEvent> deletePress = oncePerPress(KeyEvent.VK_DELETE, e -> togglePauseFromInput());
+
     public ShelterScreen() {
         super();
+        installKeyTracker();
         mapBgImage = loadImage("/map_bg2.png");                 // new yard art: basketball court, no gate (the gate is drawn by the game)
         if (mapBgImage == null) mapBgImage = loadImage("/map_bg.png");
         interiorBgImage = loadImage("/interior_map.png");
@@ -146,6 +159,9 @@ public class ShelterScreen extends ShelterShowcase {
             }
         });
         Input.keyboard().onKeyReleased(KeyEvent.VK_E, e -> interactionKeyDown = false);
+        // hover descriptions for the HUD icons: just remember where the mouse is
+        Input.mouse().onMoved(e -> HudTips.mouseMoved(e.getX(), e.getY()));
+        Input.mouse().onDragged(e -> HudTips.mouseMoved(e.getX(), e.getY()));
         for (int k : new int[]{KeyEvent.VK_E, KeyEvent.VK_ENTER, KeyEvent.VK_W, KeyEvent.VK_S, KeyEvent.VK_UP, KeyEvent.VK_DOWN}) {
             Input.keyboard().onKeyReleased(k, e -> talkKeysDown.remove(k));
         }
@@ -154,18 +170,23 @@ public class ShelterScreen extends ShelterShowcase {
             if (!pauseMenuOpen && talkTarget != null) closeTalk();
         });
         bindKey(KeyEvent.VK_ENTER, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_ENTER); });
-        // BACKSPACE = pause menu (resume / save / log out)
-        Input.keyboard().onKeyPressed(KeyEvent.VK_BACK_SPACE, e -> {
-            if (endScreenOpen || cardOpen()) return;
-            if (pauseMenuOpen) closePauseMenu();
-            else openPauseMenu();
+        // BACKSPACE (or DELETE) = pause menu (resume / save / log out). Also watched on the raw keyboard in case the engine misses it.
+        Input.keyboard().onKeyPressed(KeyEvent.VK_BACK_SPACE, e -> backspacePress.accept(e));
+        Input.keyboard().onKeyPressed(KeyEvent.VK_DELETE, e -> deletePress.accept(e));
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(ev -> {
+            if (ev.getID() == KeyEvent.KEY_PRESSED) {
+                if (ev.getKeyCode() == KeyEvent.VK_BACK_SPACE) backspacePress.accept(ev);
+                else if (ev.getKeyCode() == KeyEvent.VK_DELETE) deletePress.accept(ev);
+            }
+            return false;
         });
+        Input.mouse().onClicked(e -> HudTips.click(e.getX(), e.getY()));
         // ESC = close a panel, otherwise step back out of the building
-        Input.keyboard().onKeyPressed(KeyEvent.VK_M, e -> toggleMute());
-        Input.keyboard().onKeyPressed(KeyEvent.VK_P, e -> togglePhotoMode());
-        Input.keyboard().onKeyPressed(KeyEvent.VK_C, e -> takePhoto());
-        Input.keyboard().onKeyPressed(KeyEvent.VK_SPACE, e -> { if (cardOpen() && !endScreenOpen && !pauseMenuOpen) cardKey(KeyEvent.VK_SPACE); });
-        Input.keyboard().onKeyPressed(KeyEvent.VK_ESCAPE, e -> {
+        onKeyOnce(KeyEvent.VK_M, e -> toggleMute());
+        onKeyOnce(KeyEvent.VK_P, e -> togglePhotoMode());
+        onKeyOnce(KeyEvent.VK_C, e -> takePhoto());
+        onKeyOnce(KeyEvent.VK_SPACE, e -> { if (cardOpen() && !endScreenOpen && !pauseMenuOpen) cardKey(KeyEvent.VK_SPACE); });
+        onKeyOnce(KeyEvent.VK_ESCAPE, e -> {
             if (endScreenOpen || cardOpen()) return;
             if (pauseMenuOpen) {
                 if (pauseSettingsOpen) pauseSettingsOpen = false;     // ESC steps back out of the volume page first
@@ -174,6 +195,7 @@ public class ShelterScreen extends ShelterShowcase {
             else if (talkTarget != null) closeTalk();
             else if (hirePanelOpen) hirePanelOpen = false;
             else if (storagePanelOpen) storagePanelOpen = false;
+            else if (insideBuilding == null) openPauseMenu();          // nothing to close and not inside: ESC pauses too
             else exitBuilding();
         });
         bindKey(KeyEvent.VK_1, e -> { if (hirePanelOpen) hirePanelKey(KeyEvent.VK_1); else assignTaskToNearestStaff(1); });
@@ -336,6 +358,7 @@ public class ShelterScreen extends ShelterShowcase {
                 double k = (shakeUntilNanos - System.nanoTime()) / 450_000_000.0;
                 scene.translate((Math.random() - 0.5) * 9 * k, (Math.random() - 0.5) * 9 * k);
             }
+            HudTips.beginFrame(scale, offsetX, offsetY);
             renderFrame(scene);
             if (!photoMode) renderDayCard(scene);
             if (talkTarget != null) renderTalkPanel(scene);
@@ -347,6 +370,9 @@ public class ShelterScreen extends ShelterShowcase {
             if (!snapshot) {
                 if (photoMode) renderPhotoHint(scene);
                 renderFlash(scene);
+                boolean panelCoversHud = cardOpen() || pauseMenuOpen || endScreenOpen || callMenuOpen || talkTarget != null
+                        || hirePanelOpen || storagePanelOpen || photoMode || transitionActive();
+                if (!panelCoversHud) HudTips.draw(scene, WORLD_WIDTH, WORLD_HEIGHT);   // the hover description, always on top
             }
         } finally {
             scene.dispose();

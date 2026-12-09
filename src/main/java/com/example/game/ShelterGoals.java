@@ -724,21 +724,48 @@ abstract class ShelterGoals extends ShelterStorage {
     }
 
     // ---- drawing ----
+    int goalsCardHeight() { return dailyGoals.isEmpty() ? 0 : 34 + dailyGoals.size() * 26; }
+
+    static final String[] GOAL_ICONS = {"medicine", "heart", "broom", "chat", "mop"};
+
+    /** Today's goals as little rows: picture, progress gauge, reward. */
     void renderGoalsCard(Graphics2D g) {
         if (dailyGoals.isEmpty() || insideBuilding != null) return;
-        int x = 24, y = 142, w = 300, h = 22 + dailyGoals.size() * 17;
-        g.setColor(new Color(8, 15, 23, 190));
-        g.fillRoundRect(x, y, w, h, 9, 9);
-        g.setFont(new Font("SansSerif", Font.BOLD, 9));
-        g.setColor(new Color(244, 183, 127));
-        g.drawString("TODAY'S GOALS", x + 12, y + 14);
-        int ly = y + 31;
+        int x = 16, y = 66, w = 204, h = goalsCardHeight();
+        HudDraw.pill(g, x, y, w, h, HudDraw.ORANGE);
+        int done = 0;
+        for (DailyGoal dg : dailyGoals) if (dg.done) done++;
+        HudTips.add(x, y, w, 32, "Today's goals",
+                "Finish these before the day ends to earn supply points. " + done + " of " + dailyGoals.size() + " done.");
+        HudIcons.draw(g, "clip", x + 8, y + 2);
+        g.setFont(HudDraw.NUM);
+        g.setColor(done == dailyGoals.size() ? HudDraw.GOOD : HudDraw.TEXT);
+        g.drawString(done + "/" + dailyGoals.size(), x + 40, y + 21);
+        g.setColor(new Color(92, 119, 132, 140));
+        g.fillRect(x + 8, y + 30, w - 16, 1);
+        int ry = y + 34;
         for (DailyGoal dg : dailyGoals) {
-            g.setColor(dg.done ? new Color(132, 214, 165) : new Color(222, 230, 228));
-            String prog = dg.type == 1 ? "" : "  " + Math.min(goalProgress(dg), dg.target) + "/" + dg.target;
-            drawFittedString(g, (dg.done ? "[x] " : "[ ] ") + dg.text + prog + "  (+" + dg.reward + ")", x + 12, ly, w - 20,
-                    new Font("SansSerif", Font.PLAIN, 11));
-            ly += 17;
+            HudTips.add(x, ry, w, 26, dg.done ? "Goal complete" : "Daily goal",
+                    dg.text + "\nReward: +" + dg.reward + " supply points" + (dg.done ? " (already collected)" : ""));
+            HudIcons.draw(g, dg.done ? "check" : GOAL_ICONS[Math.max(0, Math.min(GOAL_ICONS.length - 1, dg.type))], x + 8, ry);
+            if (dg.type == 1) {                                   // "lose nobody": shows how many were lost today (should stay 0)
+                int lostToday = lostCount - dayStartLost;
+                HudIcons.draw(g, "skull", x + 40, ry);
+                g.setFont(HudDraw.NUM);
+                g.setColor(lostToday == 0 ? HudDraw.GOOD : HudDraw.BAD);
+                g.drawString(String.valueOf(lostToday), x + 70, ry + 19);
+            } else {
+                int prog = Math.min(goalProgress(dg), dg.target);
+                HudDraw.bar(g, x + 40, ry + 8, 50, 10, prog / (float) dg.target, dg.done ? HudDraw.GOOD : new Color(132, 207, 228), false);
+                g.setFont(HudDraw.SMALL);
+                g.setColor(dg.done ? HudDraw.GOOD : HudDraw.TEXT);
+                g.drawString(prog + "/" + dg.target, x + 96, ry + 18);
+            }
+            HudIcons.draw(g, "coin", x + w - 74, ry);
+            g.setFont(HudDraw.SMALL);
+            g.setColor(dg.done ? HudDraw.GOOD : HudDraw.GOLD);
+            g.drawString("+" + dg.reward, x + w - 47, ry + 18);
+            ry += 26;
         }
     }
 

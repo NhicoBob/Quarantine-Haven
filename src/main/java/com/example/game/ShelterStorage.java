@@ -22,16 +22,78 @@ abstract class ShelterStorage extends ShelterMovement {
                 (int) Math.round(w * STORAGE_IMG_SCALE), (int) Math.round(h * STORAGE_IMG_SCALE));
     }
 
+    // ---------- one action per physical key press ----------
+    // Holding a key makes the engine / OS fire the "pressed" handlers again and again. Toggles (4, N, H, ESC, Backspace ...) then
+    // flipped on and off and one-shot actions repeated. The raw keyboard is watched once here: every NEW physical press gets a serial
+    // number, and oncePerPress() lets a handler act only the first time it sees each serial. Movement keys are NOT wrapped.
+    private final java.util.Map<Integer, Long> keysHeld = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<Integer, Long> pressSerial = new java.util.concurrent.ConcurrentHashMap<>();
+    volatile boolean keyTrackerActive = false;       // true once the first real key event has been seen
+    private boolean keyTrackerInstalled = false;
+
+    void installKeyTracker() {
+        if (keyTrackerInstalled) return;
+        keyTrackerInstalled = true;
+        java.awt.KeyboardFocusManager focus = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager();
+        focus.addKeyEventDispatcher(ev -> {
+            int code = ev.getKeyCode();
+            if (ev.getID() == KeyEvent.KEY_PRESSED) {
+                long now = System.currentTimeMillis();
+                Long previous = keysHeld.put(code, now);
+                // a new physical press = the key was not already down (1.5 s with no event = the release was missed)
+                if (previous == null || now - previous > 1500L) pressSerial.merge(code, 1L, Long::sum);
+                keyTrackerActive = true;
+            } else if (ev.getID() == KeyEvent.KEY_RELEASED) {
+                keysHeld.remove(code);
+            }
+            return false;                                     // never swallow the event
+        });
+        // Alt-tabbing away while a key is down would otherwise leave it "held"
+        focus.addPropertyChangeListener("focusOwner", change -> {
+            if (change.getNewValue() == null) keysHeld.clear();
+        });
+    }
+
+    /** Wraps a key handler so it runs once per physical press, however many times the engine calls it while the key is held. */
+    java.util.function.Consumer<KeyEvent> oncePerPress(int keyCode, java.util.function.Consumer<KeyEvent> action) {
+        final long[] handled = {-1L};
+        return e -> {
+            if (keyTrackerActive) {
+                long serial = pressSerial.getOrDefault(keyCode, 0L);
+                if (serial == handled[0]) return;             // same press as last time: it is being held
+                handled[0] = serial;
+            }
+            action.accept(e);
+        };
+    }
+
+    /** Keys that should act once per press (toggles, orders, menus). Movement and menu scrolling keys are left out: they may repeat. */
+    private static final java.util.Set<Integer> TAP_KEYS = java.util.Set.of(
+            KeyEvent.VK_1, KeyEvent.VK_2, KeyEvent.VK_3, KeyEvent.VK_4, KeyEvent.VK_5,
+            KeyEvent.VK_E, KeyEvent.VK_F, KeyEvent.VK_H, KeyEvent.VK_I, KeyEvent.VK_K, KeyEvent.VK_N,
+            KeyEvent.VK_T, KeyEvent.VK_R, KeyEvent.VK_B, KeyEvent.VK_ENTER, KeyEvent.VK_MINUS, KeyEvent.VK_PERIOD);
+
     /** Binds a key; while the pause menu is open every key goes to the menu instead. */
     void bindKey(int keyCode, java.util.function.Consumer<KeyEvent> action) {
-        Input.keyboard().onKeyPressed(keyCode, e -> {
+        java.util.function.Consumer<KeyEvent> routed = e -> {
             if (endScreenOpen) endScreenKey(keyCode);
             else if (cardOpen()) cardKey(keyCode);
             else if (pauseMenuOpen) pauseMenuKey(keyCode);
             else if (callMenuOpen) callMenuKey(keyCode);
             else if (talkTarget != null) talkMenuKey(keyCode);
             else action.accept(e);
-        });
+        };
+        if (TAP_KEYS.contains(keyCode)) {
+            onKeyOnce(keyCode, routed);
+        } else {
+            Input.keyboard().onKeyPressed(keyCode, e -> routed.accept(e));
+        }
+    }
+
+    /** Registers a key handler that runs once per physical press (see oncePerPress). */
+    void onKeyOnce(int keyCode, java.util.function.Consumer<KeyEvent> action) {
+        final java.util.function.Consumer<KeyEvent> once = oncePerPress(keyCode, action);
+        Input.keyboard().onKeyPressed(keyCode, e -> once.accept(e));
     }
 
     void openPauseMenu() {

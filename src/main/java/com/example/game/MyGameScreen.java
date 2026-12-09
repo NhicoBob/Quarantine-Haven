@@ -565,7 +565,7 @@ public class MyGameScreen extends GameScreen {
         g.setColor(new Color(15, 18, 30, 178));
         g.fillRect(0, 0, width, height);
         int boxW = Math.min(620, width - 48);
-        int boxH = overlay == Overlay.SETTINGS ? 400 : overlay == Overlay.CREDITS ? 470 : 290;
+        int boxH = overlay == Overlay.SETTINGS ? 400 : overlay == Overlay.CREDITS ? 510 : 290;
         int x = (width - boxW) / 2;
         int y = (height - boxH) / 2;
         g.setColor(new Color(28, 32, 50));
@@ -649,7 +649,10 @@ public class MyGameScreen extends GameScreen {
                 creditSection(g, x + 38, cy, "MUSIC & SOUND", new String[]{
                         "\"In Dreams\"  (sb_indreams, chosic.com)",
                         "\"Explorer (No Melody 2)\"  by Audiofire",
-                        "\"Thunder\"  Unison - Action Dramatic Epic Music (chosic.com)"});
+                        "\"Thunder\"  Unison - Action Dramatic Epic Music (chosic.com)",
+                        "\"Jazz - Jazz Music\" (traditional jazz)  by andriih",
+                        "\"Jazz - Jazz Music\" (smooth jazz)  by andriih",
+                        "(andriih = Andrii Hroza, via Pixabay)"});
             }
             default -> { }
         }

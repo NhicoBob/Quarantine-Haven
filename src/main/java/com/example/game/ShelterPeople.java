@@ -925,15 +925,37 @@ abstract class ShelterPeople extends ShelterBase {
         g.setColor(new Color(110, 134, 150));
         g.fillRect(bx, by + 16, bw, 2);
         Color[] pots = {new Color(150, 92, 58), new Color(98, 138, 82), new Color(170, 140, 70), new Color(120, 150, 170)};
+        long tNow = System.currentTimeMillis();
         for (int i = 0; i < 6; i++) {
             int px = bx + 14 + i * 32;
             if (Math.abs(px + 9 - serverCx) < 28) continue;                        // the server stands here
-            g.setColor(PX_OUTLINE);
-            g.fillRect(px - 1, by + 6, 20, 11);
-            g.setColor(pots[i % pots.length]);
-            g.fillRect(px, by + 7, 18, 9);
-            g.setColor(new Color(255, 255, 255, 70));
-            g.fillRect(px + 2, by + 8, 6, 2);
+            Color pc = pots[i % pots.length];
+            g.setColor(PX_OUTLINE);                                                // lid + knob
+            g.fillRect(px + 1, by + 2, 16, 5);
+            g.fillRect(px + 7, by, 4, 3);
+            g.setColor(new Color(150, 168, 180));
+            g.fillRect(px + 2, by + 3, 14, 3);
+            g.setColor(new Color(214, 228, 236));
+            g.fillRect(px + 2, by + 3, 14, 1);
+            g.setColor(new Color(96, 114, 128));
+            g.fillRect(px + 8, by + 1, 2, 1);
+            pxBox(g, px, by + 7, 18, 10, pc);                                      // pot body, 3 flat tones
+            g.setColor(pc.brighter());
+            g.fillRect(px, by + 7, 3, 10);
+            g.setColor(pc.darker());
+            g.fillRect(px + 14, by + 7, 4, 10);
+            g.fillRect(px, by + 14, 18, 3);
+            g.setColor(new Color(255, 255, 255, 80));
+            g.fillRect(px + 4, by + 8, 5, 1);
+            g.setColor(PX_OUTLINE);                                                // side handles
+            g.fillRect(px - 3, by + 10, 3, 3);
+            g.fillRect(px + 18, by + 10, 3, 3);
+            if (stocked) {                                                         // 2 pixels of steam drifting off the lid
+                int st = (int) ((tNow / 260 + i) % 3);
+                g.setColor(new Color(230, 240, 245, 120));
+                g.fillRect(px + 6 + (st == 1 ? 1 : 0), by + 1 - (st == 2 ? 1 : 0), 1, 1);
+                g.fillRect(px + 11 - (st == 0 ? 1 : 0), by + (st == 1 ? 0 : 1), 1, 1);
+            }
         }
 
         // the server (a nurse in canteen colours), partly hidden by the counter
@@ -956,33 +978,65 @@ abstract class ShelterPeople extends ShelterBase {
         g.fillRect(c.x, c.y + 8, c.width, 2);
         g.setColor(new Color(24, 34, 44));
         for (int x = c.x + 50; x < c.x + c.width; x += 50) g.fillRect(x, c.y + 10, 1, c.height - 10);
+        for (int x = c.x + 2; x < c.x + c.width - 2; x += 2) {                     // dithered shade under the counter top
+            g.setColor(new Color(24, 34, 44));
+            g.fillRect(x, c.y + 10 + (x / 2 % 2), 1, 1);
+        }
+        for (int x = c.x; x < c.x + c.width; x += 50) {                            // panel handles + rivets
+            g.setColor(new Color(120, 144, 160));
+            g.fillRect(x + 20, c.y + 14, 8, 2);
+            g.setColor(new Color(20, 28, 36));
+            g.fillRect(x + 20, c.y + 16, 8, 1);
+            g.setColor(new Color(96, 118, 134));
+            g.fillRect(x + 3, c.y + 12, 1, 1);
+            g.fillRect(x + 46, c.y + 12, 1, 1);
+        }
         g.setColor(new Color(accent.getRed() / 2, accent.getGreen() / 2, accent.getBlue() / 2));
         g.fillRect(c.x + 2, c.y + c.height - 5, c.width - 4, 2);
+        for (int x = c.x + 2; x < c.x + c.width - 2; x += 8) {                     // hazard-style dashes on the accent strip
+            g.setColor(accent);
+            g.fillRect(x, c.y + c.height - 5, 4, 1);
+        }
         Color[] food = {new Color(186, 104, 62), new Color(112, 154, 90), new Color(200, 164, 74), new Color(150, 110, 90)};
-        for (int i = 0; i < 5; i++) {                                              // trays of food
+        for (int i = 0; i < 5; i++) {                                              // trays of food, piled up in pixel steps
             int tx = c.x + 12 + i * 38;
+            Color fc = food[i % food.length];
+            g.setColor(PX_OUTLINE);
+            g.fillRect(tx - 1, c.y - 5, 28, 7);
             g.setColor(new Color(120, 140, 154));
             g.fillRect(tx, c.y - 4, 26, 5);
-            g.setColor(food[i % food.length]);
-            g.fillRect(tx + 3, c.y - 8, 20, 5);
-            g.setColor(new Color(255, 255, 255, 60));
-            g.fillRect(tx + 3, c.y - 8, 20, 1);
+            g.setColor(new Color(186, 204, 216));
+            g.fillRect(tx, c.y - 4, 26, 1);
+            g.setColor(PX_OUTLINE);
+            g.fillRect(tx + 4, c.y - 11, 18, 7);
+            g.fillRect(tx + 6, c.y - 12, 14, 2);
+            g.setColor(fc.darker());
+            g.fillRect(tx + 5, c.y - 10, 16, 6);
+            g.setColor(fc);
+            g.fillRect(tx + 5, c.y - 10, 12, 5);
+            g.fillRect(tx + 7, c.y - 11, 10, 1);
+            g.setColor(fc.brighter());
+            g.fillRect(tx + 7, c.y - 10, 4, 1);
+            g.fillRect(tx + 13, c.y - 8, 1, 1);
+            g.fillRect(tx + 9, c.y - 7, 1, 1);
         }
         g.setColor(new Color(170, 210, 230, 34));                                  // sneeze guard
         g.fillRect(c.x + 4, c.y - 24, c.width - 8, 16);
         g.setColor(new Color(200, 230, 245, 110));
         g.fillRect(c.x + 4, c.y - 24, c.width - 8, 1);
+        g.setColor(new Color(230, 245, 255, 90));                                  // stepped glints on the glass
+        for (int n = 0; n < 4; n++) {
+            int gx = c.x + 24 + n * 46;
+            g.fillRect(gx, c.y - 22, 3, 1);
+            g.fillRect(gx - 2, c.y - 21, 3, 1);
+            g.fillRect(gx - 4, c.y - 20, 3, 1);
+        }
 
-        // chairs: a backrest and a seat for each place at the tables
+        // chairs: pre-baked pixel sprite (slatted back, stitched cushion in the ward colour, legs)
+        BufferedImage chairImg = PixelArt.chair(accent);
         for (float[] spot : CANTEEN_SPOTS) {
             int cx = (int) spot[0] + PLAYER_WIDTH / 2;
-            int top = CANTEEN_TABLE_Y - 36;
-            pxBox(g, cx - 12, top, 24, 22, new Color(52, 70, 86));
-            g.setColor(new Color(110, 134, 150));
-            g.fillRect(cx - 12, top, 24, 2);
-            pxBox(g, cx - 10, CANTEEN_TABLE_Y - 14, 20, 9, new Color(70, 92, 108));
-            g.setColor(new Color(120, 146, 162));
-            g.fillRect(cx - 10, CANTEEN_TABLE_Y - 14, 20, 2);
+            g.drawImage(chairImg, cx - 14, CANTEEN_TABLE_Y - 37, null);
         }
     }
 
@@ -992,13 +1046,31 @@ abstract class ShelterPeople extends ShelterBase {
         for (int tx : CANTEEN_TABLE_X) {
             int ty = CANTEEN_TABLE_Y;
             pxBox(g, tx, ty, 56, 20, new Color(88, 108, 124));
-            g.setColor(new Color(150, 174, 190));
+            g.setColor(new Color(150, 174, 190));                                  // lit top surface
             g.fillRect(tx, ty, 56, 4);
+            g.setColor(new Color(190, 210, 222));
+            g.fillRect(tx, ty, 56, 1);
+            g.setColor(new Color(124, 146, 162));                                  // laminate speckle
+            for (int k = 0; k < 7; k++) g.fillRect(tx + 4 + k * 8 + (k % 2) * 3, ty + 1 + (k % 3), 2, 1);
             g.setColor(new Color(60, 78, 92));
             g.fillRect(tx, ty + 16, 56, 4);
-            g.setColor(PX_OUTLINE);
-            g.fillRect(tx + 4, ty + 21, 4, 6);
-            g.fillRect(tx + 48, ty + 21, 4, 6);
+            g.setColor(new Color(72, 92, 106));
+            g.fillRect(tx, ty + 12, 56, 1);
+            g.setColor(new Color(46, 62, 76));
+            for (int x = tx + 1; x < tx + 55; x += 2) g.fillRect(x, ty + 13, 1, 1);   // dithered edge shadow
+            for (int lx : new int[]{tx + 4, tx + 48}) {                           // legs with a lit edge and a foot
+                g.setColor(PX_OUTLINE);
+                g.fillRect(lx, ty + 21, 4, 6);
+                g.fillRect(lx - 1, ty + 26, 6, 2);
+                g.setColor(new Color(66, 86, 100));
+                g.fillRect(lx + 1, ty + 21, 2, 5);
+            }
+            g.setColor(PX_OUTLINE);                                                // napkin holder
+            g.fillRect(tx + 26, ty - 3, 5, 5);
+            g.setColor(new Color(210, 222, 230));
+            g.fillRect(tx + 27, ty - 2, 3, 3);
+            g.setColor(new Color(236, 170, 60));
+            g.fillRect(tx + 27, ty - 2, 3, 1);
         }
         long now = System.currentTimeMillis();
         for (PatientData p : patients) {
